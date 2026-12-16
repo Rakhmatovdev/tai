@@ -125,13 +125,49 @@ def number_words(value):
     return ' '.join(words)
 
 
+def ordinal_words(value):
+    """Convert an integer string into an Uzbek ordinal word (1 -> birinchi, 2 -> ikkinchi)."""
+    word = number_words(value)
+    if not word:
+        return ''
+    last = word[-1].lower()
+    if last in ('a', 'e', 'i', 'o', 'u', '‘', 'ў', 'а', 'е', 'и', 'о', 'у'):
+        return word + 'nchi'
+    return word + 'inchi'
+
+
+def _decimal_words(int_part, frac_part):
+    """Speak decimals like 7.5 or 0.70 without breaking TTS sentence boundaries."""
+    whole = number_words(int_part)
+    if frac_part.startswith('0') and len(frac_part) > 1:
+        frac = 'nol ' + number_words(frac_part.lstrip('0') or '0')
+    else:
+        frac = number_words(frac_part)
+    return f'{whole} butun {frac}'
+
+
 def plain_text(text):
     text = re.sub(r'```.*?```', ' ', str(text)[:12000], flags=re.S)
-    text = re.sub(r'(?<=[oOgG])[‘’ʻʼʹ`´ʽ]', "'", text)
+    text = re.sub(r'(?<=[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ])[‘’ʻʼʹ`´ʽ]', "'", text)
     text = re.sub(r'!?\[([^\]]+)\]\([^)]*\)', r'\1', text)
     text = re.sub(r'https?://\S+|<[^>]*>', ' ', text)
     text = re.sub(r'[*_#`|>]', ' ', text)
-    text = text.replace('%', ' foiz ').replace('+', ' plyus ').replace('=', ' teng ')
+    text = (text.replace('%', ' foiz ')
+                .replace('+', ' plyus ')
+                .replace('=', ' teng ')
+                .replace('×', ' barobar ')
+                .replace('°C', ' gradus ')
+                .replace('$', ' dollar ')
+                .replace('€', ' yevro '))
+    text = re.sub(r'(?<!\d)(\d+)[.,](\d+)(?!\d)',
+                  lambda m: ' ' + _decimal_words(m.group(1), m.group(2)) + ' ', text)
+    def _ordinal_or_cardinal(match):
+        num = match.group(1)
+        word = match.group(2)
+        if word.casefold() in ('yil', 'йил', 'asr', 'аср'):
+            return f' {number_words(num)} {word}'
+        return f' {ordinal_words(num)} {word}'
+    text = re.sub(r'\b(\d+)\s*-\s*([a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]+)', _ordinal_or_cardinal, text)
     text = re.sub(r'\d+', lambda match: ' '+number_words(match.group())+' ', text)
     return re.sub(r'[^\S\n]+', ' ', text).strip()
 

@@ -339,7 +339,14 @@ class VoiceDialog(QDialog):
         runtime=getattr(self.win,'_local_chat',None)
         if runtime and runtime.busy:
             self.show_status('Avval joriy javob tugashini kuting.');return
-        self.voice.say('Assalomu alaykum! Men sizning o‘zbekcha ovozli yordamchingizman.',voice_id=key,force=True)
+        sample = 'Assalomu alaykum! Men sizning o‘zbekcha ovozli yordamchingizman.'
+        if key == uzbek_tts.VOICE_ID:
+            try:
+                from core.voice_style import load_voice_style, preview_sentence
+                sample = preview_sentence(load_voice_style()) or sample
+            except Exception:
+                pass
+        self.voice.say(sample,voice_id=key,force=True)
 
     def choose_path(self):
         path=QFileDialog.getExistingDirectory(self,t('Nutq modeli papkasi'),self.path.text())

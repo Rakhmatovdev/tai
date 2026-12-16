@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import html
+import random
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from brave_i18n import translate as t
@@ -478,6 +479,25 @@ def _sapi_speak(word: str, lang: str, slow: bool = False) -> bool:
         pythoncom.CoUninitialize()
 
 
+XP_RANKS: tuple[tuple[int, str], ...] = (
+    (0, '🌱 Yangi boshlovchi'),
+    (100, '📘 Izlanuvchi'),
+    (300, '🧭 Tilshunos'),
+    (700, '🎓 Olim'),
+    (1500, '🏛️ Professor Shogirdi'),
+    (3000, '👑 Grand Master'),
+)
+
+
+def xp_rank_for(total_xp: int) -> str:
+    val = max(0, int(total_xp or 0))
+    rank = XP_RANKS[0][1]
+    for threshold, label in XP_RANKS:
+        if val >= threshold:
+            rank = label
+    return rank
+
+
 def default_state() -> dict:
     return {
         'target_language': 'en',
@@ -491,6 +511,7 @@ def default_state() -> dict:
         'onboarded': False,
         'skill_chats': {},
         'vocab_bank': [],
+        'mistake_log': [],
     }
 
 
@@ -1471,6 +1492,12 @@ def load_state() -> dict:
         clean_vocab = []
         for item in vocab[:200]:
             if isinstance(item, dict) and item.get('word'):
+                try:
+                    ease_val = round(max(1.3, min(3.2, float(item.get('ease', 2.5)))), 2)
+                except (TypeError, ValueError):
+                    ease_val = 2.5
+                interval_raw = item.get('interval_days', 0)
+                interval_val = max(0, int(interval_raw)) if isinstance(interval_raw, (int, float)) else 0
                 clean_vocab.append({
                     'word': str(item.get('word', '')).strip()[:80],
                     'meaning': str(item.get('meaning', '')).strip()[:120],
@@ -1479,8 +1506,25 @@ def load_state() -> dict:
                     'lang': str(item.get('lang', state['target_language'])).strip()[:16],
                     'mastered': bool(item.get('mastered', False)),
                     'review_count': int(item.get('review_count', 0) if isinstance(item.get('review_count'), int) else 0),
+                    'interval_days': interval_val,
+                    'ease': ease_val,
+                    'next_review': str(item.get('next_review', '')).strip()[:16],
+                    'last_rating': str(item.get('last_rating', '')).strip()[:12],
                 })
         state['vocab_bank'] = clean_vocab
+    mistakes = raw.get('mistake_log')
+    if isinstance(mistakes, list):
+        clean_mistakes = []
+        for entry in mistakes[:60]:
+            if isinstance(entry, dict) and entry.get('question'):
+                clean_mistakes.append({
+                    'question': str(entry.get('question', '')).strip()[:160],
+                    'chosen': str(entry.get('chosen', '')).strip()[:100],
+                    'correct': str(entry.get('correct', '')).strip()[:100],
+                    'lang': str(entry.get('lang', state['target_language'])).strip()[:16],
+                    'date': str(entry.get('date', '')).strip()[:16],
+                })
+        state['mistake_log'] = clean_mistakes
     return state
 
 
@@ -1703,6 +1747,7 @@ def build_study_report_markdown(
         f"- **Joriy CEFR darajasi:** `{level}`",
         f"- **Faol AI Ustoz:** {t(role.title)}",
         f"- **Kunlik streak:** {streak_stats.get('streak', 0)} kun (Jami faol kunlar: {streak_stats.get('total_days', 0)})",
+        f"- **Tajriba (XP) va Daraja:** {streak_stats.get('total_xp', 0)} XP · {streak_stats.get('rank', xp_rank_for(streak_stats.get('total_xp', 0)))} · Bugun: {streak_stats.get('daily_xp', 0)}/{streak_stats.get('daily_goal', 50)} XP",
         f"- **Shaxsiy lug‘at:** {total_vocab} ta so‘z · Yodlangan: {len(mastered)} ({pct}%) · Takrorlash kerak: {len(review_needed)}",
         f"- **Jami amaliy xabarlar:** {total_msgs} ta",
         "",
@@ -1727,6 +1772,18 @@ def build_study_report_markdown(
             m = str(v.get('meaning', '')).replace('|', '/')
             col = str(v.get('collocation', '')).replace('|', '/') or '—'
             lines.append(f"| **{w}** | {m} | {col} | {status} |")
+
+    # Mistake Bank review summary
+    mistakes = [
+        m for m in (state.get('mistake_log') or [])
+        if m.get('lang', lang_code) == lang_code
+    ]
+    if mistakes:
+        lines.append("")
+        lines.append(f"## 📝 Xatolar Daftari ({len(mistakes)} ta takrorlash kerak)")
+        for m in mistakes[:10]:
+            q_txt = str(m.get('question', '')).replace('\n', ' ')
+            lines.append(f"- **{q_txt}** — ❌ `{m.get('chosen', '')}` → ✅ `{m.get('correct', '')}`")
 
     # Identify weakest skill channel to recommend next action
     practice_skills = [s for s in SKILLS if s.key != 'general']
@@ -2075,10 +2132,24 @@ class TutorController:
     def apply_state(self, new_state: dict, announce: bool = False):
         old_lang = self.state.get('target_language', 'en')
         old_skill = self.state.get('active_skill', 'general')
+        old_sig = (
+            old_lang,
+            self.state.get('teacher_role', 'universal_professor'),
+            self.state.get('level', 'B1'),
+            self.state.get('explain_language', 'uz'),
+            old_skill,
+        )
         self.state.update(new_state or {})
         save_state(self.state)
         new_lang = self.state.get('target_language', 'en')
         new_skill = self.state.get('active_skill', 'general')
+        new_sig = (
+            new_lang,
+            self.state.get('teacher_role', 'universal_professor'),
+            self.state.get('level', 'B1'),
+            self.state.get('explain_language', 'uz'),
+            new_skill,
+        )
         target_chat_id = self.ensure_skill_chat_id(new_skill, new_lang)
         features = getattr(self.win, '_features', None)
         switched = False
@@ -2087,6 +2158,15 @@ class TutorController:
                 switched = features.switch_chat(target_chat_id)
         if not switched and hasattr(self.win, '_log'):
             self.win._log.retheme()
+        if (
+            new_sig != old_sig
+            and getattr(self.win, '_active_provider', None) == 'gemini'
+            and getattr(self.win, 'on_voice_change', None)
+        ):
+            try:
+                self.win.on_voice_change()
+            except Exception:
+                pass
         self.refresh_ui()
         if announce and hasattr(self.win, '_log'):
             lang_name = language_display_name(self.state)
@@ -2168,6 +2248,12 @@ class TutorController:
         from brave_voice_dialect import open_voice_dialect_studio
         return open_voice_dialect_studio(self.win, parent=parent)
 
+    def open_exam_simulator(self, parent=None):
+        dialog = ExamSimulationDialog(self, parent=parent)
+        self.win._exam_sim_dialog = dialog
+        dialog.exec()
+        return dialog
+
     def add_vocab_entry(self, word: str, meaning: str, collocation: str = '', mnemonic: str = '') -> bool:
         word = (word or '').strip()[:80]
         meaning = (meaning or '').strip()[:120]
@@ -2182,24 +2268,72 @@ class TutorController:
             'collocation': (collocation or '').strip()[:120],
             'mnemonic': (mnemonic or '').strip()[:140],
             'lang': lang,
+            'mastered': False,
+            'review_count': 0,
+            'interval_days': 0,
+            'ease': 2.5,
+            'next_review': '',
+            'last_rating': '',
         })
         self.state['vocab_bank'] = bank[:200]
         save_state(self.state)
         self.refresh_ui()
         return True
 
-    def update_vocab_progress(self, word: str, mastered: bool) -> None:
-        """Update review count and mastery status for a vocabulary item."""
+    def update_vocab_progress(self, word: str, mastered: bool, rating: str | None = None) -> None:
+        """Update SM-2 spaced repetition interval, ease, review count, and mastery status."""
         bank = list(self.state.get('vocab_bank') or [])
         lang = self.state.get('target_language', 'en')
+        today = date.today()
+        eff_rating = (rating or ('good' if mastered else 'hard')).strip().lower()
         for item in bank:
             if item.get('word', '').lower() == (word or '').strip().lower() and item.get('lang', lang) == lang:
+                prev_interval = int(item.get('interval_days', 0) or 0)
+                try:
+                    ease = float(item.get('ease', 2.5) or 2.5)
+                except (TypeError, ValueError):
+                    ease = 2.5
+                if eff_rating == 'hard':
+                    interval_days = 0
+                    ease = round(max(1.3, ease - 0.2), 2)
+                    next_review = today.isoformat()
+                    is_mastered = False
+                elif eff_rating == 'easy':
+                    ease = round(min(3.2, ease + 0.15), 2)
+                    interval_days = 3 if prev_interval < 1 else max(4, int(round(prev_interval * ease * 1.3)))
+                    next_review = (today + timedelta(days=interval_days)).isoformat()
+                    is_mastered = True
+                else:
+                    ease = round(max(1.3, min(3.2, ease)), 2)
+                    interval_days = 1 if prev_interval < 1 else max(2, int(round(prev_interval * ease)))
+                    next_review = (today + timedelta(days=interval_days)).isoformat()
+                    is_mastered = True
                 item['review_count'] = int(item.get('review_count', 0)) + 1
-                item['mastered'] = bool(mastered)
+                item['mastered'] = bool(is_mastered)
+                item['interval_days'] = interval_days
+                item['ease'] = ease
+                item['next_review'] = next_review
+                item['last_rating'] = eff_rating
                 break
         self.state['vocab_bank'] = bank
         save_state(self.state)
         self.refresh_ui()
+
+    def due_vocab_items(self, lang_code: str | None = None) -> list[dict]:
+        """Return vocabulary items prioritized with due/unmastered cards first (SM-2 order)."""
+        lang = lang_code or self.state.get('target_language', 'en')
+        items = [v for v in (self.state.get('vocab_bank') or []) if v.get('lang', lang) == lang]
+        today_str = date.today().isoformat()
+        due = [
+            v for v in items
+            if not v.get('mastered') or not v.get('next_review') or str(v.get('next_review')) <= today_str
+        ]
+        due_ids = {id(v) for v in due}
+        later = sorted(
+            [v for v in items if id(v) not in due_ids],
+            key=lambda v: str(v.get('next_review') or '9999-12-31'),
+        )
+        return due + later
 
     def vocab_mastery_stats(self) -> dict:
         """Return total, mastered count and percentage for current language."""
@@ -2281,8 +2415,9 @@ class TutorController:
             'noto‘g‘ri talaffuz qilmoq', 'kechiktirmoq, orqaga surmoq', 'umuman aloqasi yo‘q tushuncha'
         ]
         for v in vocab_items[:3]:
-            distractors = [m for m in all_meanings if m != v['meaning']][:3]
+            distractors = [m for m in dict.fromkeys(all_meanings) if m != v['meaning']][:3]
             opts = [v['meaning']] + distractors
+            random.shuffle(opts)
             base_questions.insert(0, {
                 'question': f"[Shaxsiy Lug‘at · {level}] '{v['word']}' so‘zining aniq ma’nosi qaysi? ({v.get('collocation', '')})",
                 'options': opts,
@@ -2294,6 +2429,17 @@ class TutorController:
             expected = str(q.get('answer', '')).strip().casefold()
             actual = str(given or '').strip().casefold()
             is_ok = (actual == expected)
+            if not is_ok:
+                mistakes = list(self.state.get('mistake_log') or [])
+                mistakes.insert(0, {
+                    'question': str(q.get('question', ''))[:160],
+                    'chosen': str(given or '')[:100],
+                    'correct': str(q.get('answer', ''))[:100],
+                    'lang': lang_code,
+                    'date': date.today().isoformat(),
+                })
+                self.state['mistake_log'] = mistakes[:60]
+                save_state(self.state)
             note = q.get('note', '')
             if hasattr(self.win, '_quiz_note_lbl') and note:
                 prefix = '✅ Professor tasdig‘i: ' if is_ok else '❌ Professor izohi: '
@@ -2443,6 +2589,8 @@ class TutorController:
             self.win._tutor_vocab_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 6px;font-size:11px;}')
         if hasattr(self.win, '_tutor_quiz_btn'):
             self.win._tutor_quiz_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 6px;font-size:11px;}')
+        if hasattr(self.win, '_tutor_exam_btn'):
+            self.win._tutor_exam_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 6px;font-size:11px;}')
         if hasattr(self.win, '_tutor_flashcard_btn'):
             self.win._tutor_flashcard_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 6px;font-size:11px;}')
         if hasattr(self.win, '_tutor_voice_btn'):
@@ -2548,49 +2696,184 @@ class TutorController:
             lines.append(f"{word}\t{back}\t{tag}\n")
         return "".join(lines)
 
-    def record_study_session(self) -> None:
-        """Record today's study session for streak tracking."""
-        from datetime import date
+    def record_study_session(self, xp: int = 10) -> dict:
+        """Record today's study session for streak and daily XP goal tracking."""
         today = date.today().isoformat()
         stats = workspace_store.read('tutor-streak.json', {})
         if not isinstance(stats, dict):
             stats = {}
         lang = self.state.get('target_language', 'en')
-        lang_stats = stats.get(lang, {'streak': 0, 'last_date': '', 'total_days': 0, 'sessions': []})
-        sessions = lang_stats.get('sessions', [])
+        lang_stats = dict(stats.get(lang) or {'streak': 0, 'last_date': '', 'total_days': 0, 'sessions': []})
+        sessions = list(lang_stats.get('sessions') or [])
+        changed = False
         if today not in sessions:
             sessions.append(today)
             sessions = sessions[-365:]
             last_date = lang_stats.get('last_date', '')
-            streak = lang_stats.get('streak', 0)
-            total_days = lang_stats.get('total_days', 0)
-            from datetime import date as date_cls, timedelta
+            streak = int(lang_stats.get('streak', 0) or 0)
+            total_days = int(lang_stats.get('total_days', 0) or 0)
             try:
-                last = date_cls.fromisoformat(last_date) if last_date else None
+                last = date.fromisoformat(last_date) if last_date else None
             except ValueError:
                 last = None
-            today_date = date_cls.today()
+            today_date = date.today()
             if last is None or (today_date - last).days > 1:
                 streak = 1
             elif (today_date - last).days == 1:
                 streak += 1
             total_days += 1
-            lang_stats = {
-                'streak': streak,
-                'last_date': today,
-                'total_days': total_days,
-                'sessions': sessions,
-            }
+            lang_stats['streak'] = streak
+            lang_stats['last_date'] = today
+            lang_stats['total_days'] = total_days
+            lang_stats['sessions'] = sessions
+            changed = True
+        add_xp = max(0, int(xp or 0))
+        daily_goal = int(lang_stats.get('daily_goal', 50) or 50)
+        total_xp = int(lang_stats.get('total_xp', 0) or 0) + add_xp
+        daily_xp = (int(lang_stats.get('daily_xp', 0) or 0) if lang_stats.get('xp_date') == today else 0) + add_xp
+        if add_xp > 0 or lang_stats.get('xp_date') != today or 'daily_goal' not in lang_stats:
+            lang_stats['total_xp'] = total_xp
+            lang_stats['daily_xp'] = daily_xp
+            lang_stats['xp_date'] = today
+            lang_stats['daily_goal'] = daily_goal
+            changed = True
+        if changed:
             stats[lang] = lang_stats
             workspace_store.write('tutor-streak.json', stats)
+        return lang_stats
 
     def get_streak_stats(self) -> dict:
-        """Return streak statistics for the current language."""
+        """Return streak, daily XP goal, and rank statistics for the current language."""
+        lang = self.state.get('target_language', 'en')
+        today = date.today().isoformat()
+        stats = workspace_store.read('tutor-streak.json', {})
+        raw = stats.get(lang, {}) if isinstance(stats, dict) else {}
+        if not isinstance(raw, dict):
+            raw = {}
+        total_xp = int(raw.get('total_xp', 0) or 0)
+        daily_xp = int(raw.get('daily_xp', 0) or 0) if raw.get('xp_date') == today else 0
+        daily_goal = int(raw.get('daily_goal', 50) or 50)
+        return {
+            'streak': int(raw.get('streak', 0) or 0),
+            'total_days': int(raw.get('total_days', 0) or 0),
+            'last_date': str(raw.get('last_date', '') or ''),
+            'total_xp': total_xp,
+            'daily_xp': daily_xp,
+            'daily_goal': daily_goal,
+            'rank': xp_rank_for(total_xp),
+        }
+
+    def set_daily_xp_goal(self, goal: int) -> int:
+        """Set and persist the daily XP goal (20..500) for the active language."""
+        clamped = max(20, min(500, int(goal)))
         lang = self.state.get('target_language', 'en')
         stats = workspace_store.read('tutor-streak.json', {})
         if not isinstance(stats, dict):
-            return {'streak': 0, 'total_days': 0, 'last_date': ''}
-        return stats.get(lang, {'streak': 0, 'total_days': 0, 'last_date': ''})
+            stats = {}
+        lang_stats = dict(stats.get(lang) or {'streak': 0, 'last_date': '', 'total_days': 0, 'sessions': []})
+        lang_stats['daily_goal'] = clamped
+        stats[lang] = lang_stats
+        workspace_store.write('tutor-streak.json', stats)
+        self.refresh_ui()
+        return clamped
+
+    def active_mistakes(self, lang_code: str | None = None) -> list[dict]:
+        lang = lang_code or self.state.get('target_language', 'en')
+        return [
+            m for m in (self.state.get('mistake_log') or [])
+            if isinstance(m, dict) and m.get('lang', lang) == lang
+        ]
+
+    def remove_mistake(self, question: str) -> bool:
+        lang = self.state.get('target_language', 'en')
+        q_norm = (question or '').strip()
+        if not q_norm:
+            return False
+        log = list(self.state.get('mistake_log') or [])
+        filtered = [
+            m for m in log
+            if not (m.get('lang', lang) == lang and str(m.get('question', '')).strip() == q_norm)
+        ]
+        if len(filtered) < len(log):
+            self.state['mistake_log'] = filtered
+            save_state(self.state)
+            self.refresh_ui()
+            return True
+        return False
+
+    def clear_mistakes(self) -> int:
+        lang = self.state.get('target_language', 'en')
+        log = list(self.state.get('mistake_log') or [])
+        kept = [m for m in log if m.get('lang', lang) != lang]
+        removed = len(log) - len(kept)
+        if removed:
+            self.state['mistake_log'] = kept
+            save_state(self.state)
+            self.refresh_ui()
+        return removed
+
+    def launch_mistake_quiz(self) -> bool:
+        """Launch a targeted HUD quiz from the user's saved mistakes; correct answers clear the mistake."""
+        mistakes = self.active_mistakes()
+        if not mistakes:
+            return False
+        self.record_study_session(xp=15)
+        lang_code = self.state.get('target_language', 'en')
+        lang_name = language_display_name(self.state)
+        level = self.state.get('level', 'B1')
+        pool_answers = [m.get('correct', '') for m in mistakes if m.get('correct')] + [
+            m.get('chosen', '') for m in mistakes if m.get('chosen')
+        ] + [
+            'noto‘g‘ri grammatik shakl', 'ma’no jihatdan mos emas', 'boshqa zamon shakli'
+        ]
+        questions = []
+        for m in mistakes[:5]:
+            correct = str(m.get('correct', '')).strip()
+            if not correct:
+                continue
+            distractors = [a for a in dict.fromkeys(pool_answers) if a and a != correct][:3]
+            opts = [correct] + distractors
+            random.shuffle(opts)
+            questions.append({
+                'question': m.get('question', ''),
+                'options': opts,
+                'answer': correct,
+                'note': f"Oldingi xato: {m.get('chosen', '')} → To‘g‘ri: {correct}",
+            })
+        if not questions:
+            return False
+
+        def _grader(q: dict, given: str) -> bool:
+            is_ok = str(given or '').strip().casefold() == str(q.get('answer', '')).strip().casefold()
+            if is_ok:
+                self.remove_mistake(q.get('question', ''))
+                self.record_study_session(xp=5)
+            note = q.get('note', '')
+            if hasattr(self.win, '_quiz_note_lbl') and note:
+                prefix = '✅ Xato tuzatildi va o‘zlashtirildi! ' if is_ok else '❌ Yana takrorlang: '
+                self.win._quiz_note_lbl.setText(prefix + note)
+                self.win._quiz_note_lbl.show()
+            return is_ok
+
+        topic_title = f"TAI · Xatolar Ustida Qayta Sinov · {lang_name} ({level})"
+        if hasattr(self.win, '_show_quiz'):
+            self.win._show_quiz(topic_title, questions, grader=_grader)
+            if hasattr(self.win, '_log'):
+                self.win._log.append_log(f"SYS: 🎯 '{topic_title}' boshlandi ({len(questions)} ta xato).")
+            return True
+        return False
+
+    def open_mistake_bank(self, parent=None):
+        dialog = MistakeBankDialog(self, parent=parent)
+        self.win._mistake_bank_dialog = dialog
+        dialog.exec()
+        return dialog
+
+    def open_dictation_trainer(self, parent=None):
+        dialog = DictationDialog(self, parent=parent)
+        self.win._dictation_dialog = dialog
+        dialog.exec()
+        return dialog
 
     def open_flashcards(self):
         """Open interactive spaced-repetition FlashcardDialog."""
@@ -2816,10 +3099,7 @@ class FlashcardDialog(QDialog):
         style_dialog(self, f"TAI Flashcard · {lang_name} ({level})")
 
         lang_code = controller.state.get('target_language', 'en')
-        self.items = [
-            v for v in (controller.state.get('vocab_bank') or [])
-            if v.get('lang', lang_code) == lang_code
-        ]
+        self.items = controller.due_vocab_items(lang_code)
         self.queue = list(self.items)
         self.current_idx = 0
         self.flipped = False
@@ -2984,6 +3264,8 @@ class FlashcardDialog(QDialog):
             self._rate('good')
         elif key == Qt.Key.Key_3 and self.flipped:
             self._rate('easy')
+        elif key == Qt.Key.Key_S:
+            self._speak_current(slow=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
         elif key == Qt.Key.Key_Escape:
             self.accept()
         else:
@@ -2994,6 +3276,8 @@ class FlashcardDialog(QDialog):
         c = colors()
         self.flipped = False
         current = self.queue[self.current_idx]
+        interval = int(current.get('interval_days', 0) or 0)
+        tag = f"🌟 {interval}k" if current.get('mastered') and interval > 0 else "⏳ Takrorlash"
         self.side_badge.setText("OLD TOMON · SO‘Z")
         self.side_badge.setStyleSheet(f"color:{c.TEXT_DIM};border:none;background:transparent;")
         self.word_lbl.setText(current.get('word', ''))
@@ -3001,7 +3285,7 @@ class FlashcardDialog(QDialog):
         self.colloc_lbl.setText(f"🔗 {current.get('collocation', '')}" if current.get('collocation') else "")
         self.mnem_lbl.setText(f"💡 {current.get('mnemonic', '')}" if current.get('mnemonic') else "")
         self.back_container.hide()
-        self.counter_lbl.setText(f"Kartochka {self.current_idx + 1} / {len(self.queue)}")
+        self.counter_lbl.setText(f"Kartochka {self.current_idx + 1} / {len(self.queue)}  ·  {tag}")
         self.hint_lbl.setText("💡 Kartani ag‘darish uchun bosing yoki Space tugmasini bosing")
 
         self.flip_btn.show()
@@ -3049,13 +3333,13 @@ class FlashcardDialog(QDialog):
 
         if rating == 'easy':
             self.mastered_in_session += 1
-            self.controller.update_vocab_progress(word, mastered=True)
+            self.controller.update_vocab_progress(word, mastered=True, rating='easy')
             self.queue.pop(self.current_idx)
         elif rating == 'good':
-            self.controller.update_vocab_progress(word, mastered=True)
+            self.controller.update_vocab_progress(word, mastered=True, rating='good')
             self.queue.pop(self.current_idx)
         else:
-            self.controller.update_vocab_progress(word, mastered=False)
+            self.controller.update_vocab_progress(word, mastered=False, rating='hard')
             card = self.queue.pop(self.current_idx)
             self.queue.append(card)
 
@@ -3115,7 +3399,7 @@ class FlashcardDialog(QDialog):
     def _load_pack_and_start(self):
         self.controller.load_starter_vocab_pack()
         lang_code = self.controller.state.get('target_language', 'en')
-        self.items = [v for v in (self.controller.state.get('vocab_bank') or []) if v.get('lang', lang_code) == lang_code]
+        self.items = self.controller.due_vocab_items(lang_code)
         self.queue = list(self.items)
         while self.bottom_box.count():
             it = self.bottom_box.takeAt(0)
@@ -3132,7 +3416,7 @@ class FlashcardDialog(QDialog):
 
     def _restart(self):
         lang_code = self.controller.state.get('target_language', 'en')
-        self.items = [v for v in (self.controller.state.get('vocab_bank') or []) if v.get('lang', lang_code) == lang_code]
+        self.items = self.controller.due_vocab_items(lang_code)
         self.queue = list(self.items)
         self.current_idx = 0
         self.reviewed_count = 0
@@ -3266,22 +3550,28 @@ class AcademyHubDialog(QDialog):
         self.list_scroll.setWidget(self.list_host)
         root.addWidget(self.list_scroll, 1)
 
-        # Streak and study stats banner
+        # Streak, Daily XP Goal, and Mastery stats banner
         streak_stats = controller.get_streak_stats()
         streak_val = streak_stats.get('streak', 0)
         total_val = streak_stats.get('total_days', 0)
+        daily_xp = streak_stats.get('daily_xp', 0)
+        daily_goal = streak_stats.get('daily_goal', 50)
+        total_xp = streak_stats.get('total_xp', 0)
+        rank_lbl_txt = streak_stats.get('rank', xp_rank_for(total_xp))
         mastery = controller.vocab_mastery_stats()
         streak_card = QFrame()
         streak_card.setStyleSheet(f'QFrame {{background:{c.PRI_GHO};border:1px solid {c.PRI_DIM};border-radius:10px;}}')
-        sk_lay = QHBoxLayout(streak_card)
-        sk_lay.setContentsMargins(14, 8, 14, 8)
+        sk_outer = QVBoxLayout(streak_card)
+        sk_outer.setContentsMargins(14, 8, 14, 8)
+        sk_outer.setSpacing(5)
+        sk_lay = QHBoxLayout()
         flame_lbl = QLabel(f"🔥 Streak: {streak_val} kun" if streak_val else "📅 Hali streak yo'q — bugun o'rganishni boshlang!")
         flame_lbl.setFont(font(10, True))
         flame_lbl.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
         self.mastered_lbl = QLabel(f"🏆 Yodlangan: {mastery['mastered']}/{mastery['total']} ({mastery['percent']}%)")
         self.mastered_lbl.setFont(font(9, True))
         self.mastered_lbl.setStyleSheet(f'color:{c.WHITE};border:none;background:transparent;')
-        total_lbl = QLabel(f"📊 Jami: {total_val} o'quv kuni")
+        total_lbl = QLabel(f"📊 {total_val} kun · {rank_lbl_txt} ({total_xp} XP)")
         total_lbl.setFont(font(9))
         total_lbl.setStyleSheet(f'color:{c.TEXT};border:none;background:transparent;')
         sk_lay.addWidget(flame_lbl)
@@ -3289,43 +3579,80 @@ class AcademyHubDialog(QDialog):
         sk_lay.addWidget(self.mastered_lbl)
         sk_lay.addStretch()
         sk_lay.addWidget(total_lbl)
+        sk_outer.addLayout(sk_lay)
+
+        xp_row = QHBoxLayout()
+        self.xp_lbl = QLabel(f"⚡ Kunlik maqsad: {daily_xp} / {daily_goal} XP")
+        self.xp_lbl.setFont(font(8, True))
+        self.xp_lbl.setStyleSheet(f'color:{c.GREEN if daily_xp >= daily_goal else c.TEXT_MED};border:none;background:transparent;')
+        self.xp_bar = QProgressBar()
+        self.xp_bar.setRange(0, max(1, daily_goal))
+        self.xp_bar.setValue(min(daily_xp, daily_goal))
+        self.xp_bar.setTextVisible(False)
+        self.xp_bar.setFixedHeight(5)
+        self.xp_bar.setStyleSheet(
+            f'QProgressBar {{background:{c.BORDER};border-radius:2px;border:none;}}'
+            f'QProgressBar::chunk {{background:{c.GREEN if daily_xp >= daily_goal else c.PRI};border-radius:2px;}}'
+        )
+        xp_row.addWidget(self.xp_lbl)
+        xp_row.addWidget(self.xp_bar, 1)
+        sk_outer.addLayout(xp_row)
         root.addWidget(streak_card)
 
         footer = QHBoxLayout()
-        footer.setSpacing(6)
+        footer.setSpacing(5)
         flashcard_btn = QPushButton("🗂 Flashcard")
         flashcard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        flashcard_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:6px 12px;font-weight:600;}')
+        flashcard_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:6px 10px;font-weight:600;}')
         flashcard_btn.setToolTip("Interval takrorlash kartochkalari bilan so‘zlarni yodlash")
         flashcard_btn.clicked.connect(self._open_flashcards)
 
-        formulas_btn = QPushButton("📐 Oltin Formulalar")
+        formulas_btn = QPushButton("📐 Formulalar")
         formulas_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        formulas_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 10px;}')
+        formulas_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
         formulas_btn.setToolTip("Faol til bo‘yicha grammatika formulalari va xato tuzoqlari")
         formulas_btn.clicked.connect(lambda: GrammarFormulaDialog(controller, self).exec())
 
         quiz_btn = QPushButton("🎯 Sinov")
         quiz_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        quiz_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 10px;}')
+        quiz_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
         quiz_btn.setToolTip("5-savollik interaktiv CEFR sinovi")
         quiz_btn.clicked.connect(lambda: (self.accept(), controller.launch_skill_quiz()))
 
+        exam_btn = QPushButton("⏱ Imtihon")
+        exam_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        exam_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
+        exam_btn.setToolTip("Vaqtli Speaking va Writing imtihon simulyatori")
+        exam_btn.clicked.connect(lambda: (self.accept(), controller.open_exam_simulator()))
+
+        dictation_btn = QPushButton("🎧 Diktant")
+        dictation_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        dictation_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
+        dictation_btn.setToolTip("Audio diktant va tinglab tushunish mashg‘uloti")
+        dictation_btn.clicked.connect(lambda: (self.accept(), controller.open_dictation_trainer()))
+
+        mistakes_cnt = len(controller.active_mistakes())
+        mistakes_btn = QPushButton(f"📝 Xatolar ({mistakes_cnt})" if mistakes_cnt else "📝 Xatolar")
+        mistakes_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        mistakes_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
+        mistakes_btn.setToolTip("Saqlangan xatolar daftari va qayta test mashqi")
+        mistakes_btn.clicked.connect(lambda: MistakeBankDialog(controller, self).exec())
+
         diag_btn = QPushButton("🎓 Diagnostika")
         diag_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        diag_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 10px;}')
+        diag_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
         diag_btn.setToolTip("CEFR daraja diagnostikasi va 7 ko‘nikma bo‘yicha shaxsiy reja")
         diag_btn.clicked.connect(lambda: (self.accept(), controller.launch_placement_diagnostic()))
 
-        csv_btn = QPushButton("📥 CSV/Anki")
+        csv_btn = QPushButton("📥 Anki")
         csv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        csv_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 10px;}')
+        csv_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
         csv_btn.setToolTip("Shaxsiy lug'atni CSV yoki Anki kartalari sifatida saqlash")
         csv_btn.clicked.connect(lambda: self._export_csv(controller))
 
-        report_btn = QPushButton("📊 Hisobot (.md)")
+        report_btn = QPushButton("📊 Hisobot")
         report_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        report_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 10px;}')
+        report_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
         report_btn.setToolTip("To‘liq o‘quv hisoboti va tavsiyalarni Markdown faylida eksport qilish")
         report_btn.clicked.connect(lambda: self._export_study_report(controller))
 
@@ -3335,6 +3662,9 @@ class AcademyHubDialog(QDialog):
         footer.addWidget(flashcard_btn)
         footer.addWidget(formulas_btn)
         footer.addWidget(quiz_btn)
+        footer.addWidget(exam_btn)
+        footer.addWidget(dictation_btn)
+        footer.addWidget(mistakes_btn)
         footer.addWidget(diag_btn)
         footer.addWidget(csv_btn)
         footer.addWidget(report_btn)
@@ -3544,6 +3874,921 @@ class AcademyHubDialog(QDialog):
             QMessageBox.warning(self, "Xato", f"Saqlashda xato: {e}")
 
 
+EXAM_SIMULATION_PROMPTS: dict[str, dict[str, tuple[str, ...]]] = {
+    'en': {
+        'speaking': (
+            "IELTS Speaking Part 2 Cue Card: Describe a skill you learned that has been very useful in your life. You should say: what the skill is, how you learned it, why it was challenging, and how it helps you today.",
+            "IELTS Speaking Part 2 Cue Card: Describe a memorable conversation you had with a wise person. Explain who the person was, what you talked about, and why it influenced your thinking.",
+            "IELTS Speaking Part 3 Discussion: How is artificial intelligence transforming education and language learning, and what skills will remain uniquely human?",
+        ),
+        'writing': (
+            "IELTS Writing Task 2 (250+ words): Some people believe that learning a foreign language is best achieved through immersion in the country, while others argue that modern AI tutors and structured study are equally effective. Discuss both views and give your own opinion.",
+            "IELTS Writing Task 2 (250+ words): In many cities, people spend increasing amounts of time commuting. What are the main causes of this problem, and what practical measures can governments and individuals take?",
+            "IELTS Writing Task 1 Academic (150+ words): Summarize the key trends in remote work adoption between 2018 and 2026 across technology, education, and manufacturing sectors, highlighting the sharpest shifts.",
+        ),
+    },
+    'ru': {
+        'speaking': (
+            "ТРКИ / CEFR Монолог (2 мин): Расскажите о книге или фильме, который сильно повлиял на ваше мировоззрение. Объясните главную идею и почему вы рекомендуете его другим.",
+            "ТРКИ / CEFR Дискуссия: Как цифровые технологии меняют современное образование? Приведите аргументы «за» и «против».",
+        ),
+        'writing': (
+            "ТРКИ / CEFR Эссе (200+ слов): Некоторые считают, что успех в карьере зависит прежде всего от знания иностранных языков, другие — от узкой специализации. Выскажите и обоснуйте свою точку зрения.",
+            "Деловое письмо (150+ слов): Напишите официальное письмо в университет с просьбой предоставить подробную информацию о стипендиальной программе.",
+        ),
+    },
+    'ar': {
+        'speaking': (
+            "محادثة شفهية (دقيقتان): تحدّث عن مدينة زرتها أو تتمنى زيارتها، واذكر معالمها الثقافية ولماذا تثير اهتمامك.",
+            "مناقشة (CEFR): ما أهمية تعلّم اللغات الأجنبية في عصر الذكاء الاصطناعي؟",
+        ),
+        'writing': (
+            "مقال أكاديمي (150–250 كلمة): اكتب مقالاً حول دور القراءة المستمرة في تنمية الفكر وبناء المجتمع.",
+        ),
+    },
+    'tr': {
+        'speaking': (
+            "TÖMER Konuşma (2 dk): Hayatınızda unutamadığınız bir seyahati anlatın: nereye gittiniz, kimlerleydiniz ve size ne kattı?",
+        ),
+        'writing': (
+            "TÖMER Kompozisyon (200+ kelime): Teknolojinin gençlerin iletişim alışkanlıkları üzerindeki olumlu ve olumsuz etkilerini tartışınız.",
+        ),
+    },
+    'de': {
+        'speaking': (
+            "Goethe-Zertifikat Sprechen (2 Min.): Beschreiben Sie eine wichtige Entscheidung in Ihrem Leben und erklären Sie die Gründe sowie die Folgen.",
+        ),
+        'writing': (
+            "Goethe / TestDaF Schreiben (200+ Wörter): Sollten Universitäten mehr Online-Kurse statt Präsenzveranstaltungen anbieten? Diskutieren Sie Vor- und Nachteile.",
+        ),
+    },
+    'ko': {
+        'speaking': (
+            "TOPIK 말하기 (2분): 한국어를 배우게 된 계기와 앞으로 한국어를 어떻게 활용하고 싶은지 구체적으로 말해 보세요.",
+        ),
+        'writing': (
+            "TOPIK II 쓰기 54번 (200~300자/단어): 현대 사회에서 평생 교육이 왜 중요한지 자신의 의견을 논리적으로 서술하십시오.",
+        ),
+    },
+    'fr': {
+        'speaking': (
+            "DELF / DALF Production orale (2 min): Présentez un projet professionnel ou personnel qui vous tient à cœur et expliquez vos étapes pour le réaliser.",
+        ),
+        'writing': (
+            "DELF / DALF Essai argumenté (200+ mots): Le télétravail représente-t-il l'avenir du monde professionnel ? Justifiez votre réponse avec des exemples précis.",
+        ),
+    },
+    'es': {
+        'speaking': (
+            "DELE Expresión oral (2 min): Habla sobre una tradición cultural importante de tu país y explica por qué sigue siendo relevante hoy en día.",
+        ),
+        'writing': (
+            "DELE Ensayo (200+ palabras): ¿Crees que las redes sociales acercan o alejan a las personas? Expón tus argumentos con ejemplos claros.",
+        ),
+    },
+    'zh': {
+        'speaking': (
+            "HSK 口语 (2分钟): 请谈一谈你最喜欢的一门技能或爱好，说明你是如何学会的以及它给你带来的收获。",
+        ),
+        'writing': (
+            "HSK 写作: 请以“科技让生活更便利还是更忙碌？”为题，写一篇结构清晰的短文并给出具体例子。",
+        ),
+    },
+    'ja': {
+        'speaking': (
+            "JLPT 会話練習 (2分): あなたが将来挑戦してみたい仕事や目標について、理由と具体的な計画を話してください。",
+        ),
+        'writing': (
+            "日本語作文: 「外国語を学ぶことの価値」について、自分の経験や具体例を交えて意見を述べてください。",
+        ),
+    },
+    'it': {
+        'speaking': (
+            "CILS / CELI Orale (2 min): Racconta un'esperienza che ti ha aiutato a crescere personalmente e spiega cosa hai imparato.",
+        ),
+        'writing': (
+            "CILS / CELI Tema (200+ parole): Quali sono i vantaggi e gli svantaggi della vita nelle grandi città rispetto ai piccoli centri?",
+        ),
+    },
+    'uz': {
+        'speaking': (
+            "Milliy Sertifikat / Notiqlik (2 daqiqa): «Yoshlar tarbiyasida kitobxonlik va ona tiliga hurmatning o‘rni» mavzusida adabiy va ta’sirchan nutq so‘zlang.",
+            "Sheva va Adabiy Til Tahlili (2 daqiqa): O‘zingiz bilgan hududiy shevaning o‘ziga xos jihatlarini adabiy me’yor bilan taqqoslab misollar keltiring.",
+        ),
+        'writing': (
+            "Milliy Sertifikat Esse (250+ so‘z): Sun’iy intellekt va raqamli texnologiyalar rivojlanayotgan davrda ona tilining sofligini saqlash uchun qanday amaliy choralar zarur?",
+        ),
+    },
+    'default': {
+        'speaking': (
+            "CEFR Speaking Mock (2 min): Describe a meaningful goal you are working toward right now, why it matters to you, and what steps you take every week.",
+        ),
+        'writing': (
+            "CEFR Academic Writing Mock (200–250 words): Discuss how technology has changed the way people learn new skills. Support your opinion with concrete examples.",
+        ),
+    },
+}
+
+
+class ExamSimulationDialog(QDialog):
+    """Timed Speaking & Writing Mock Exam Simulator with countdown timer, word goal bar, and Examiner submission."""
+
+    def __init__(self, controller: TutorController, parent=None):
+        super().__init__(parent or controller.win)
+        from brave_ui import button_style, colors, font, mono_font
+        from brave_control_center import style_dialog
+
+        self.controller = controller
+        c = colors()
+        self._lang_code = controller.state.get('target_language', 'en')
+        self._lang_item = LANGUAGE_MAP.get(self._lang_code, LANGUAGES[0])
+        self._lang_name = language_display_name(controller.state)
+        self._level = controller.state.get('level', 'B1')
+        self._prompt_idx = 0
+
+        title_txt = f"⏱ Imtihon Simulyatori · {self._lang_name} ({self._level})"
+        self.setWindowTitle(title_txt)
+        self.setFont(font(10))
+        screen = controller.win.screen().availableGeometry()
+        self.resize(min(820, screen.width() - 48), min(660, screen.height() - 60))
+        style_dialog(self, title_txt)
+
+        active_skill = controller.state.get('active_skill', 'speaking')
+        self.mode = 'writing' if active_skill == 'writing' else 'speaking'
+        self.total_sec = 120 if self.mode == 'speaking' else 2400
+        self.remaining_sec = self.total_sec
+        self.target_words = 120 if self.mode == 'speaking' else 250
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._on_tick)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
+
+        # Mode switcher + exam badge
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.speaking_mode_btn = QPushButton("🎤 Speaking Mock (Cue Card)")
+        self.speaking_mode_btn.setCheckable(True)
+        self.speaking_mode_btn.setMinimumHeight(34)
+        self.speaking_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.speaking_mode_btn.clicked.connect(lambda: self.set_mode('speaking'))
+
+        self.writing_mode_btn = QPushButton("✍️ Writing Mock (Essay / Task)")
+        self.writing_mode_btn.setCheckable(True)
+        self.writing_mode_btn.setMinimumHeight(34)
+        self.writing_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.writing_mode_btn.clicked.connect(lambda: self.set_mode('writing'))
+
+        exam_badge = QLabel(f"🎓 {self._lang_item.exam_system} · {self._level}")
+        exam_badge.setFont(font(9, True))
+        exam_badge.setStyleSheet(
+            f'color:{c.PRI};background:{c.PRI_GHO};border:1px solid {c.PRI_DIM};border-radius:8px;padding:4px 10px;'
+        )
+        top_row.addWidget(self.speaking_mode_btn, 1)
+        top_row.addWidget(self.writing_mode_btn, 1)
+        top_row.addWidget(exam_badge)
+        root.addLayout(top_row)
+
+        # Prompt Card
+        prompt_card = QFrame()
+        prompt_card.setStyleSheet(f'QFrame {{background:{c.PANEL2};border:1px solid {c.BORDER};border-radius:12px;}}')
+        pc_lay = QVBoxLayout(prompt_card)
+        pc_lay.setContentsMargins(14, 10, 14, 10)
+        pc_lay.setSpacing(6)
+        pc_head = QHBoxLayout()
+        pc_title = QLabel("📋 Imtihon Bileti (Topshiriq)")
+        pc_title.setFont(font(10, True))
+        pc_title.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
+        self.next_prompt_btn = QPushButton("🎲 Yangi Bilet")
+        self.next_prompt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_prompt_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 10px;font-size:11px;}')
+        self.next_prompt_btn.clicked.connect(self.next_prompt)
+        pc_head.addWidget(pc_title)
+        pc_head.addStretch()
+        pc_head.addWidget(self.next_prompt_btn)
+        pc_lay.addLayout(pc_head)
+
+        self.prompt_lbl = QLabel('')
+        self.prompt_lbl.setWordWrap(True)
+        self.prompt_lbl.setFont(font(10))
+        self.prompt_lbl.setStyleSheet(f'color:{c.WHITE};border:none;background:transparent;')
+        pc_lay.addWidget(self.prompt_lbl)
+        root.addWidget(prompt_card)
+
+        # Timer Card
+        timer_card = QFrame()
+        timer_card.setStyleSheet(f'QFrame {{background:{c.PANEL2};border:1px solid {c.BORDER};border-radius:12px;}}')
+        tc_lay = QHBoxLayout(timer_card)
+        tc_lay.setContentsMargins(14, 8, 14, 8)
+        tc_lay.setSpacing(8)
+
+        self.timer_lbl = QLabel("02:00")
+        self.timer_lbl.setFont(mono_font(16, True))
+        self.timer_lbl.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
+        tc_lay.addWidget(self.timer_lbl)
+
+        self.start_timer_btn = QPushButton("▶ Boshlash")
+        self.start_timer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.start_timer_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:5px 12px;font-weight:600;}')
+        self.start_timer_btn.clicked.connect(self.toggle_timer)
+        tc_lay.addWidget(self.start_timer_btn)
+
+        self.reset_timer_btn = QPushButton("↺ Qayta")
+        self.reset_timer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_timer_btn.setStyleSheet(button_style() + 'QPushButton {padding:5px 10px;}')
+        self.reset_timer_btn.clicked.connect(self.reset_timer)
+        tc_lay.addWidget(self.reset_timer_btn)
+
+        self.mic_btn = QPushButton("🎙️ Mikrofon bilan gapirish")
+        self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic_btn.setStyleSheet(button_style() + f'QPushButton {{padding:5px 10px;color:{c.PRI};}}')
+        self.mic_btn.clicked.connect(self._toggle_mic_record)
+        tc_lay.addWidget(self.mic_btn)
+        self._voice = None
+
+        tc_lay.addStretch()
+        for label_txt, secs, target_w in (
+            ("1:00", 60, 80),
+            ("2:00", 120, 120),
+            ("20:00", 1200, 150),
+            ("40:00", 2400, 250),
+        ):
+            pbtn = QPushButton(label_txt)
+            pbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            pbtn.setStyleSheet(button_style() + 'QPushButton {padding:4px 8px;font-size:11px;}')
+            pbtn.clicked.connect(lambda _=False, s=secs, tw=target_w: self.set_duration(s, tw))
+            tc_lay.addWidget(pbtn)
+        root.addWidget(timer_card)
+
+        # Response editor + live word counter
+        self.answer_edit = QPlainTextEdit()
+        self.answer_edit.setFont(font(10))
+        self.answer_edit.setStyleSheet(
+            f'QPlainTextEdit {{background:{c.BG};color:{c.TEXT};border:1px solid {c.BORDER};border-radius:10px;padding:10px;}}'
+            f'QPlainTextEdit:focus {{border-color:{c.PRI};}}'
+        )
+        self.answer_edit.textChanged.connect(self._update_word_stats)
+        root.addWidget(self.answer_edit, 1)
+
+        stat_row = QHBoxLayout()
+        self.word_lbl = QLabel("0 / 120 so‘z")
+        self.word_lbl.setFont(font(9, True))
+        self.word_lbl.setStyleSheet(f'color:{c.TEXT_MED};border:none;background:transparent;')
+        self.word_bar = QProgressBar()
+        self.word_bar.setRange(0, self.target_words)
+        self.word_bar.setValue(0)
+        self.word_bar.setTextVisible(False)
+        self.word_bar.setFixedHeight(6)
+        self.word_bar.setStyleSheet(
+            f'QProgressBar {{background:{c.BORDER};border-radius:3px;border:none;}}'
+            f'QProgressBar::chunk {{background:{c.PRI};border-radius:3px;}}'
+        )
+        stat_row.addWidget(self.word_lbl)
+        stat_row.addWidget(self.word_bar, 1)
+        root.addLayout(stat_row)
+
+        # Footer
+        footer = QHBoxLayout()
+        close_btn = QPushButton("Yopish")
+        close_btn.setMinimumHeight(36)
+        close_btn.setStyleSheet(button_style())
+        close_btn.clicked.connect(self.reject)
+
+        self.submit_btn = QPushButton("🎓 Professor Mezonida Baholashga Yuborish")
+        self.submit_btn.setMinimumHeight(36)
+        self.submit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.submit_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:6px 16px;font-weight:600;}')
+        self.submit_btn.clicked.connect(self.submit_for_grading)
+
+        footer.addStretch()
+        footer.addWidget(close_btn)
+        footer.addWidget(self.submit_btn)
+        root.addLayout(footer)
+
+        self.set_mode(self.mode)
+
+    def _prompts_for_mode(self) -> tuple[str, ...]:
+        bucket = EXAM_SIMULATION_PROMPTS.get(self._lang_code, EXAM_SIMULATION_PROMPTS['default'])
+        return bucket.get(self.mode) or EXAM_SIMULATION_PROMPTS['default'][self.mode]
+
+    def set_mode(self, mode: str):
+        from brave_ui import button_style
+        self.timer.stop()
+        self.start_timer_btn.setText("▶ Boshlash")
+        self.mode = 'writing' if mode == 'writing' else 'speaking'
+        self._prompt_idx = 0
+        self.speaking_mode_btn.setChecked(self.mode == 'speaking')
+        self.writing_mode_btn.setChecked(self.mode == 'writing')
+        self.speaking_mode_btn.setStyleSheet(button_style(self.mode == 'speaking'))
+        self.writing_mode_btn.setStyleSheet(button_style(self.mode == 'writing'))
+        if self.mode == 'speaking':
+            self.set_duration(120, 120)
+            self.mic_btn.show()
+            self.answer_edit.setPlaceholderText(
+                "Speaking tayyorgarlik rejangiz yoki og‘zaki javobingiz transkriptini shu yerga yozing…"
+            )
+        else:
+            self.set_duration(2400, 250)
+            self.mic_btn.hide()
+            self.answer_edit.setPlaceholderText(
+                "Writing insho yoki rasmiy xatingizni shu yerga yozing (Introduction · Body 1 · Body 2 · Conclusion)…"
+            )
+        self._render_prompt()
+
+    def _render_prompt(self):
+        prompts = self._prompts_for_mode()
+        self.prompt_lbl.setText(prompts[self._prompt_idx % len(prompts)])
+
+    def next_prompt(self):
+        self._prompt_idx += 1
+        self._render_prompt()
+
+    def set_duration(self, seconds: int, target_words: int | None = None):
+        self.timer.stop()
+        self.start_timer_btn.setText("▶ Boshlash")
+        self.total_sec = max(30, int(seconds))
+        self.remaining_sec = self.total_sec
+        if target_words is not None:
+            self.target_words = max(40, int(target_words))
+            self.word_bar.setRange(0, self.target_words)
+        self._refresh_timer_label()
+        self._update_word_stats()
+
+    def toggle_timer(self):
+        if self.timer.isActive():
+            self.timer.stop()
+            self.start_timer_btn.setText("▶ Davom ettirish")
+        else:
+            if self.remaining_sec <= 0:
+                self.remaining_sec = self.total_sec
+            self.timer.start()
+            self.start_timer_btn.setText("⏸ Pauza")
+
+    def reset_timer(self):
+        self.timer.stop()
+        self.remaining_sec = self.total_sec
+        self.start_timer_btn.setText("▶ Boshlash")
+        self._refresh_timer_label()
+
+    def _on_tick(self):
+        if self.remaining_sec > 0:
+            self.remaining_sec -= 1
+            self._refresh_timer_label()
+        if self.remaining_sec <= 0:
+            self.timer.stop()
+            self.start_timer_btn.setText("⏰ Vaqt tugadi")
+
+    def _refresh_timer_label(self):
+        from brave_ui import colors
+        c = colors()
+        mins, secs = divmod(max(0, self.remaining_sec), 60)
+        self.timer_lbl.setText(f"{mins:02d}:{secs:02d}")
+        color = c.RED if self.remaining_sec <= 15 else c.PRI
+        self.timer_lbl.setStyleSheet(f'color:{color};border:none;background:transparent;')
+
+    def _update_word_stats(self):
+        from brave_ui import colors
+        c = colors()
+        words = len(self.answer_edit.toPlainText().split())
+        self.word_bar.setValue(min(words, self.target_words))
+        reached = words >= self.target_words
+        self.word_lbl.setText(f"{words} / {self.target_words} so‘z" + (" ✅ Maqsad bajarildi!" if reached else ""))
+        self.word_lbl.setStyleSheet(
+            f'color:{c.GREEN if reached else c.TEXT_MED};border:none;background:transparent;'
+        )
+
+    def _toggle_mic_record(self):
+        win = self.controller.win
+        if self._voice is None:
+            if not getattr(win, '_local_voice', None):
+                from brave_local_voice import LocalVoice
+                win._local_voice = LocalVoice(win)
+            self._voice = win._local_voice
+            try:
+                self._voice.result.connect(self._on_mic_transcribed)
+            except Exception:
+                pass
+        if getattr(self._voice, 'recording', False):
+            self._voice.stop_record.set()
+            self.mic_btn.setText("🎙️ Mikrofon bilan gapirish")
+            return
+        from memory.config_manager import load_api_keys
+        from core import offline_voice
+        cfg = load_api_keys()
+        stt_path = cfg.get('local_stt_path', str(offline_voice.model_directory()))
+        lang_code = self._lang_code if self._lang_code in ('en', 'ru', 'de', 'fr', 'es', 'it', 'tr', 'ar', 'zh', 'ja', 'ko', 'uz') else 'auto'
+        self._voice.record(stt_path, lang_code, live=False, auto_stop=True, chat_id=None, allow_any_provider=True)
+        if getattr(self._voice, 'recording', False):
+            self.mic_btn.setText("⏹ Yozishni to‘xtatish")
+            if not self.timer.isActive():
+                self.toggle_timer()
+        else:
+            self.mic_btn.setText("🎙️ Mikrofon (STT modeli kerak)")
+
+    def _on_mic_transcribed(self, revision: int, text: str, error: str):
+        self.mic_btn.setText("🎙️ Mikrofon bilan gapirish")
+        cleaned = (text or '').strip()
+        if cleaned:
+            existing = self.answer_edit.toPlainText().strip()
+            self.answer_edit.setPlainText((existing + "\n" + cleaned).strip() if existing else cleaned)
+
+    def submit_for_grading(self):
+        self.timer.stop()
+        self.controller.record_study_session(xp=15)
+        self.controller.switch_skill(self.mode)
+        answer = self.answer_edit.toPlainText().strip()
+        words = len(answer.split())
+        elapsed = max(0, self.total_sec - self.remaining_sec)
+        mins, secs = divmod(elapsed, 60)
+        prompt_text = self.prompt_lbl.text().strip()
+        mode_title = "SPEAKING MOCK EXAM" if self.mode == 'speaking' else "WRITING MOCK EXAM"
+        if answer:
+            graded_prompt = (
+                f"[{mode_title} · {self._lang_name} ({self._level}) · {self._lang_item.exam_system}]\n"
+                f"Topshiriq: {prompt_text}\n"
+                f"Sarflangan vaqt: {mins:02d}:{secs:02d} | So‘zlar soni: {words}\n\n"
+                f"Mening javobim:\n{answer}\n\n"
+                "30 yillik xalqaro imtihon eksperti sifatida 4 ta rasmiy mezon bo‘yicha aniq Band/CEFR baho bering, "
+                "barcha xatolarni (❌ -> ✅ -> 🌟 C1/C2 variant) tahlil qiling va keyingi qadamni ko‘rsating."
+            )
+        else:
+            graded_prompt = (
+                f"[{mode_title} · {self._lang_name} ({self._level}) · {self._lang_item.exam_system}]\n"
+                f"Topshiriq: {prompt_text}\n\n"
+                "Shu imtihon topshirig‘i bo‘yicha menga jonli savol-javob yoki yuqori balli (C1/Band 8.0+) namuna reja bilan yordam bering!"
+            )
+        if hasattr(self.controller.win, '_input'):
+            self.controller.win._input.setText(graded_prompt)
+            self.controller.win._input.setFocus()
+        self.accept()
+
+    def done(self, result):
+        if hasattr(self, 'timer'):
+            self.timer.stop()
+        if getattr(self, '_voice', None) is not None:
+            try:
+                self._voice.result.disconnect(self._on_mic_transcribed)
+            except (TypeError, RuntimeError):
+                pass
+        super().done(result)
+
+
+class MistakeBankDialog(QDialog):
+    """Interactive Mistake Bank for reviewing quiz/dictation errors, drilling in chat, or launching a targeted retry quiz."""
+
+    def __init__(self, controller: TutorController, parent=None):
+        super().__init__(parent or controller.win)
+        from brave_ui import button_style, colors, font
+        from brave_control_center import style_dialog
+
+        self.controller = controller
+        c = colors()
+        lang_name = language_display_name(controller.state)
+        level = controller.state.get('level', 'B1')
+        title_txt = f"📝 Xatolar Daftari · {lang_name} ({level})"
+        self.setWindowTitle(title_txt)
+        self.setFont(font(10))
+        screen = controller.win.screen().availableGeometry()
+        self.resize(min(780, screen.width() - 48), min(580, screen.height() - 64))
+        style_dialog(self, title_txt)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
+
+        banner = QFrame()
+        banner.setStyleSheet(f'QFrame {{background:{c.PRI_GHO};border:1px solid {c.PRI_DIM};border-radius:10px;}}')
+        b_lay = QHBoxLayout(banner)
+        b_lay.setContentsMargins(14, 10, 14, 10)
+        self.count_lbl = QLabel("")
+        self.count_lbl.setFont(font(10, True))
+        self.count_lbl.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
+        b_lay.addWidget(self.count_lbl, 1)
+        root.addWidget(banner)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_host = QWidget()
+        self.list_layout = QVBoxLayout(self.list_host)
+        self.list_layout.setContentsMargins(2, 2, 6, 2)
+        self.list_layout.setSpacing(8)
+        scroll.setWidget(self.list_host)
+        root.addWidget(scroll, 1)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        self.retry_quiz_btn = QPushButton("🎯 Xatolardan Qayta Test")
+        self.retry_quiz_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.retry_quiz_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:6px 14px;font-weight:600;}')
+        self.retry_quiz_btn.clicked.connect(self._launch_retry_quiz)
+
+        self.clear_btn = QPushButton("🗑 Barchasini tozalash")
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 12px;}')
+        self.clear_btn.clicked.connect(self._clear_all)
+
+        close_btn = QPushButton("Yopish")
+        close_btn.setStyleSheet(button_style())
+        close_btn.clicked.connect(self.accept)
+
+        footer.addWidget(self.retry_quiz_btn)
+        footer.addWidget(self.clear_btn)
+        footer.addStretch()
+        footer.addWidget(close_btn)
+        root.addLayout(footer)
+
+        self._render_list()
+
+    def _render_list(self):
+        from brave_ui import button_style, colors, font
+        c = colors()
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+        mistakes = self.controller.active_mistakes()
+        self.count_lbl.setText(
+            f"📝 Faol xatolar: {len(mistakes)} ta — har bir xatoni tuzatish eng tez o‘sish kalitidir!"
+            if mistakes else "🌟 Ajoyib! Hozircha saqlangan xatolar yo‘q."
+        )
+        self.retry_quiz_btn.setEnabled(bool(mistakes))
+        self.clear_btn.setEnabled(bool(mistakes))
+
+        if not mistakes:
+            empty = QLabel(
+                "Sinov testlari yoki diktantda xato qilsangiz, ular avtomatik shu yerga tushadi. "
+                "Keyin ulardan qayta test topshirib barchasini mustahkamlashingiz mumkin."
+            )
+            empty.setWordWrap(True)
+            empty.setFont(font(9))
+            empty.setStyleSheet(f'color:{c.TEXT_DIM};padding:14px;')
+            self.list_layout.addWidget(empty)
+            self.list_layout.addStretch()
+            return
+
+        for m in mistakes:
+            card = QFrame()
+            card.setStyleSheet(f'QFrame {{background:{c.PANEL2};border:1px solid {c.BORDER};border-radius:10px;}}')
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(12, 8, 12, 8)
+            cl.setSpacing(4)
+            q_lbl = QLabel(f"❓ {m.get('question', '')}")
+            q_lbl.setWordWrap(True)
+            q_lbl.setFont(font(9, True))
+            q_lbl.setStyleSheet(f'color:{c.WHITE};border:none;background:transparent;')
+            wrong_lbl = QLabel(f"❌ Sizning javob: {m.get('chosen', '—')}")
+            wrong_lbl.setWordWrap(True)
+            wrong_lbl.setFont(font(8))
+            wrong_lbl.setStyleSheet(f'color:{c.RED};border:none;background:transparent;')
+            right_lbl = QLabel(f"✅ To‘g‘ri javob: {m.get('correct', '')}")
+            right_lbl.setWordWrap(True)
+            right_lbl.setFont(font(9, True))
+            right_lbl.setStyleSheet(f'color:{c.GREEN};border:none;background:transparent;')
+            cl.addWidget(q_lbl)
+            cl.addWidget(wrong_lbl)
+            cl.addWidget(right_lbl)
+
+            row = QHBoxLayout()
+            date_lbl = QLabel(m.get('date', ''))
+            date_lbl.setFont(font(8))
+            date_lbl.setStyleSheet(f'color:{c.TEXT_DIM};border:none;background:transparent;')
+            row.addWidget(date_lbl)
+            row.addStretch()
+
+            drill_btn = QPushButton("⚡ Chatda tahlil")
+            drill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            drill_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:3px 10px;font-size:11px;}')
+            drill_btn.clicked.connect(lambda _=False, item=m: self._drill_in_chat(item))
+            row.addWidget(drill_btn)
+
+            done_btn = QPushButton("✓ O‘zlashtirdim")
+            done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            done_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 9px;font-size:11px;}')
+            done_btn.clicked.connect(lambda _=False, q=m.get('question', ''): self._mark_mastered(q))
+            row.addWidget(done_btn)
+            cl.addLayout(row)
+            self.list_layout.addWidget(card)
+        self.list_layout.addStretch()
+
+    def _drill_in_chat(self, entry: dict):
+        self.controller.record_study_session(xp=5)
+        self.controller.switch_skill('grammar')
+        if hasattr(self.controller.win, '_input'):
+            self.controller.win._input.setText(
+                f"[XATOLAR RENTGENI]: Savol: \"{entry.get('question', '')}\". "
+                f"Men \"{entry.get('chosen', '')}\" dedim, lekin to‘g‘risi \"{entry.get('correct', '')}\". "
+                "Nega bunday ekanini 1 jumlada mohiyat + Oltin Formula + 2 ta o‘xshash mashq bilan tushuntirib ber."
+            )
+            self.controller.win._input.setFocus()
+        self.accept()
+
+    def _mark_mastered(self, question: str):
+        if self.controller.remove_mistake(question):
+            self.controller.record_study_session(xp=5)
+            self._render_list()
+
+    def _clear_all(self):
+        self.controller.clear_mistakes()
+        self._render_list()
+
+    def _launch_retry_quiz(self):
+        self.accept()
+        self.controller.launch_mistake_quiz()
+
+
+DICTATION_BANK: dict[str, tuple[tuple[str, str], ...]] = {
+    'en': (
+        ("Consistent daily practice builds lasting fluency.", "Muntazam kundalik mashq barqaror ravonlikni yaratadi."),
+        ("Although the problem seemed complex, we found a pragmatic solution.", "Muammo murakkab ko‘rinsa-da, biz amaliy yechim topdik."),
+        ("Artificial intelligence is rapidly reshaping how students learn languages.", "Sun’iy intellekt talabalarning til o‘rganish usulini tez o‘zgartirmoqda."),
+        ("Could you articulate your main argument with a concrete example?", "Asosiy dalilingizni aniq misol bilan ravon ifodalay olasizmi?"),
+        ("Meticulous attention to pronunciation improves both listening and speaking.", "Talaffuzga sinchkov e’tibor ham tinglash, ham gapirishni yaxshilaydi."),
+    ),
+    'ru': (
+        ("Регулярная практика каждый день помогает говорить свободно и уверенно.", "Har kungi muntazam mashq erkin va ishonchli gapirishga yordam beradi."),
+        ("Несмотря на сложную задачу, мы нашли простое и эффективное решение.", "Murakkab vazifaga qaramay, biz sodda va samarali yechim topdik."),
+        ("Чтение качественной литературы значительно расширяет словарный запас.", "Sifatli adabiyot o‘qish so‘z boyligini sezilarli kengaytiradi."),
+    ),
+    'ar': (
+        ("الممارسة اليومية المستمرة تصنع الطلاقة في اللغة.", "Muntazam kundalik amaliyot tilda ravonlikni yaratadi."),
+        ("القراءة تفتح آفاقاً جديدة للمعرفة والتفكير.", "Mutolaa bilim va tafakkur uchun yangi ufqlarni ochadi."),
+        ("التعلم بالصبر والانضباط يقود إلى النجاح.", "Sabr va intizom bilan o‘rganish muvaffaqiyatga yetaklaydi."),
+    ),
+    'tr': (
+        ("Düzenli pratik yapmak yabancı dilde akıcılık kazandırır.", "Muntazam amaliyot xorijiy tilda ravonlik beradi."),
+        ("Kitap okumak kelime hazinemizi ve düşünce gücümüzü geliştirir.", "Kitob o‘qish so‘z boyligimiz va fikrlash kuchimizni rivojlantiradi."),
+        ("Bugün öğrendiğimiz yeni ifadeleri günlük konuşmada kullanalım.", "Bugun o‘rgangan yangi iboralarni kundalik nutqda qo‘llaylik."),
+    ),
+    'de': (
+        ("Regelmäßiges Üben führt schnell zu spürbaren Fortschritten.", "Muntazam mashq tezda sezilarli natijalarga olib keladi."),
+        ("Obwohl die Grammatik anspruchsvoll ist, bleibt die Logik sehr klar.", "Grammatika murakkab bo‘lsa-da, mantiqi juda aniq."),
+        ("Gutes Zuhören ist der Schlüssel zu einer natürlichen Aussprache.", "Yaxshi tinglash tabiiy talaffuzning kalitidir."),
+    ),
+    'ko': (
+        ("매일 꾸준히 연습하면 한국어 실력이 빠르게 늡니다.", "Har kuni muntazam mashq qilsangiz koreys tili mahoratingiz tez o‘sadi."),
+        ("새로운 표현을 문장 속에서 직접 사용해 보세요.", "Yangi iboralarni gap ichida bevosita qo‘llab ko‘ring."),
+        ("정확한 발음으로 천천히 따라 읽는 것이 중요합니다.", "Aniq talaffuz bilan sekin takrorlab o‘qish muhimdir."),
+    ),
+    'fr': (
+        ("La pratique quotidienne est la clé d'une expression fluide.", "Kundalik amaliyot ravon nutqning kalitidir."),
+        ("Écouter attentivement améliore la prononciation et la compréhension.", "Diqqat bilan tinglash talaffuz va tushunishni yaxshilaydi."),
+        ("Chaque erreur est une occasion précieuse de progresser.", "Har bir xato o‘sish uchun qimmatli imkoniyatdir."),
+    ),
+    'es': (
+        ("La práctica diaria constante mejora la fluidez rápidamente.", "Doimiy kundalik mashq ravonlikni tez yaxshilaydi."),
+        ("Escuchar con atención ayuda a dominar el ritmo natural del idioma.", "Diqqat bilan tinglash tilning tabiiy ritmini egallashga yordam beradi."),
+        ("Leer en voz alta fortalece la memoria y la pronunciación.", "Ovoz chiqarib o‘qish xotira va talaffuzni mustahkamlaydi."),
+    ),
+    'zh': (
+        ("每天坚持练习可以迅速提高语言表达能力。", "Har kuni muntazam mashq til ifoda qobiliyatini tez oshiradi."),
+        ("认真听录音并大声跟读有助于改善发音。", "Audioni diqqat bilan eshitib ovoz chiqarib takrorlash talaffuzni yaxshilaydi."),
+        ("积累常用搭配让表达更加自然地道。", "Ko‘p ishlatiladigan birikmalarni to‘plash nutqni tabiiy qiladi."),
+    ),
+    'ja': (
+        ("毎日の継続的な練習が自然な会話力を育てます。", "Har kungi uzluksiz mashq tabiiy suhbat qobiliyatini o‘stiradi."),
+        ("よく聞いて声に出して繰り返すことが大切です。", "Yaxshilab eshitib ovoz chiqarib takrorlash muhimdir."),
+        ("新しい表現は例文と一緒に覚えると忘れにくいです。", "Yangi iboralarni misol gap bilan yodlasangiz unutilmaydi."),
+    ),
+    'it': (
+        ("La pratica costante ogni giorno sviluppa una vera padronanza.", "Har kungi doimiy mashq haqiqiy mahoratni rivojlantiradi."),
+        ("Ascoltare con attenzione migliora subito la pronuncia.", "Diqqat bilan tinglash talaffuzni darhol yaxshilaydi."),
+        ("Ogni nuova parola arricchisce il nostro modo di pensare.", "Har bir yangi so‘z fikrlash tarzimizni boyitadi."),
+    ),
+    'uz': (
+        ("Assalomu alaykum! Bugun adabiy talaffuz va ravon nutq qoidalarini birga mashq qilamiz.", "Adabiy talaffuz va salomlashish me’yori"),
+        ("Muntazam mutolaa insonning tafakkurini boyitadi va so‘z boyligini kengaytiradi.", "Notiqlik va so‘z boyligi"),
+        ("Har bir fikrni lo‘nda, mantiqiy va tiniq ifodalash yuksak madaniyat belgisidir.", "Akademik va mantiqiy nutq"),
+        ("Toshkent, Vodiy, Samarqand va Xorazm shevalari ona tilimizning bebaho xazinasidir.", "O‘zbek shevalari boyligi"),
+        ("To‘g‘ri urg‘u va ravon ohang tinglovchining e’tiborini bir zumda jalb qiladi.", "Urg‘u va ohang siri"),
+    ),
+    'default': (
+        ("Daily listening and dictation practice builds accurate comprehension.", "Kundalik tinglash va diktant aniq tushunishni shakllantiradi."),
+        ("Clear pronunciation starts with careful listening.", "Aniq talaffuz sinchkov tinglashdan boshlanadi."),
+        ("Every mistake reviewed becomes a permanent strength.", "Tahlil qilingan har bir xato doimiy kuchga aylanadi."),
+    ),
+}
+
+
+class DictationDialog(QDialog):
+    """Interactive Audio Dictation & Listening Studio with 1.0x/0.7x playback, cross-script grading, and XP rewards."""
+
+    def __init__(self, controller: TutorController, parent=None):
+        super().__init__(parent or controller.win)
+        from brave_ui import button_style, colors, font
+        from brave_control_center import style_dialog
+
+        self.controller = controller
+        c = colors()
+        self._lang_code = controller.state.get('target_language', 'en')
+        self._lang_name = language_display_name(controller.state)
+        self._level = controller.state.get('level', 'B1')
+        self._items = list(DICTATION_BANK.get(self._lang_code, DICTATION_BANK['default']))
+        self._idx = 0
+        self._scores: list[float] = []
+
+        title_txt = f"🎧 Audio Diktant · {self._lang_name} ({self._level})"
+        self.setWindowTitle(title_txt)
+        self.setFont(font(10))
+        screen = controller.win.screen().availableGeometry()
+        self.resize(min(740, screen.width() - 48), min(540, screen.height() - 64))
+        style_dialog(self, title_txt)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(10)
+
+        # Top status banner
+        banner = QFrame()
+        banner.setStyleSheet(f'QFrame {{background:{c.PRI_GHO};border:1px solid {c.PRI_DIM};border-radius:10px;}}')
+        b_lay = QHBoxLayout(banner)
+        b_lay.setContentsMargins(14, 9, 14, 9)
+        head = QLabel(f"🎧 Audio Diktant va Tinglab Tushunish · {self._lang_name}")
+        head.setFont(font(10, True))
+        head.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
+        self.counter_lbl = QLabel(f"1 / {len(self._items)}")
+        self.counter_lbl.setFont(font(9, True))
+        self.counter_lbl.setStyleSheet(f'color:{c.WHITE};border:none;background:transparent;')
+        self.avg_lbl = QLabel("O‘rtacha: —")
+        self.avg_lbl.setFont(font(9))
+        self.avg_lbl.setStyleSheet(f'color:{c.TEXT_MED};border:none;background:transparent;')
+        b_lay.addWidget(head)
+        b_lay.addStretch()
+        b_lay.addWidget(self.avg_lbl)
+        b_lay.addSpacing(10)
+        b_lay.addWidget(self.counter_lbl)
+        root.addWidget(banner)
+
+        # Playback controls
+        ctrl = QHBoxLayout()
+        ctrl.setSpacing(8)
+        self.play_btn = QPushButton("🔊 Eshitish (1.0×)")
+        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:6px 14px;font-weight:600;}')
+        self.play_btn.clicked.connect(lambda: self.play_current(slow=False))
+
+        self.slow_btn = QPushButton("🐢 Sekin (0.70×)")
+        self.slow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.slow_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 12px;}')
+        self.slow_btn.clicked.connect(lambda: self.play_current(slow=True))
+
+        self.reveal_btn = QPushButton("👁 Matnni ko‘rsatish")
+        self.reveal_btn.setCheckable(True)
+        self.reveal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reveal_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 12px;}')
+        self.reveal_btn.toggled.connect(self._toggle_reveal)
+
+        self.next_btn = QPushButton("➡️ Keyingi jumla")
+        self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 12px;}')
+        self.next_btn.clicked.connect(self.next_sentence)
+
+        for btn in (self.play_btn, self.slow_btn, self.reveal_btn, self.next_btn):
+            ctrl.addWidget(btn)
+        ctrl.addStretch()
+        root.addLayout(ctrl)
+
+        self.hint_lbl = QLabel("")
+        self.hint_lbl.setWordWrap(True)
+        self.hint_lbl.setFont(font(9))
+        self.hint_lbl.setStyleSheet(f'color:{c.TEXT_MED};border:none;background:transparent;')
+        root.addWidget(self.hint_lbl)
+
+        self.reveal_lbl = QLabel("")
+        self.reveal_lbl.setWordWrap(True)
+        self.reveal_lbl.setFont(font(10, True))
+        self.reveal_lbl.setStyleSheet(
+            f'color:{c.WHITE};background:{c.PANEL2};border:1px solid {c.BORDER};border-radius:8px;padding:8px 10px;'
+        )
+        self.reveal_lbl.hide()
+        root.addWidget(self.reveal_lbl)
+
+        self.input_edit = QPlainTextEdit()
+        self.input_edit.setFixedHeight(86)
+        self.input_edit.setFont(font(10))
+        self.input_edit.setPlaceholderText("Eshitgan jumlangizni aynan shu yerga yozing…")
+        self.input_edit.setStyleSheet(
+            f'QPlainTextEdit {{background:{c.BG};color:{c.TEXT};border:1px solid {c.BORDER};border-radius:10px;padding:9px;}}'
+            f'QPlainTextEdit:focus {{border-color:{c.PRI};}}'
+        )
+        root.addWidget(self.input_edit)
+
+        self.diff_lbl = QLabel("")
+        self.diff_lbl.setWordWrap(True)
+        self.diff_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.diff_lbl.setFont(font(10))
+        self.diff_lbl.setStyleSheet(
+            f'background:{c.PANEL2};border:1px solid {c.BORDER};border-radius:8px;padding:7px 10px;'
+        )
+        self.diff_lbl.hide()
+        root.addWidget(self.diff_lbl)
+
+        self.feedback_lbl = QLabel("💡 Avval «🔊 Eshitish» tugmasini bosing, so‘ng eshitganingizni yozib tekshiring.")
+        self.feedback_lbl.setWordWrap(True)
+        self.feedback_lbl.setFont(font(9))
+        self.feedback_lbl.setStyleSheet(f'color:{c.TEXT_MED};border:none;background:transparent;')
+        root.addWidget(self.feedback_lbl)
+
+        footer = QHBoxLayout()
+        self.check_btn = QPushButton("✅ Diktantni Tekshirish")
+        self.check_btn.setMinimumHeight(34)
+        self.check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_btn.setStyleSheet(button_style(True) + 'QPushButton {padding:6px 16px;font-weight:600;}')
+        self.check_btn.clicked.connect(self.check_dictation)
+
+        self.save_phrase_btn = QPushButton("📚 Jumlani lug‘atga saqlash")
+        self.save_phrase_btn.setMinimumHeight(34)
+        self.save_phrase_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_phrase_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 12px;}')
+        self.save_phrase_btn.clicked.connect(self.save_current_phrase)
+
+        close_btn = QPushButton("Yopish")
+        close_btn.setMinimumHeight(34)
+        close_btn.setStyleSheet(button_style())
+        close_btn.clicked.connect(self.accept)
+
+        footer.addWidget(self.check_btn)
+        footer.addWidget(self.save_phrase_btn)
+        footer.addStretch()
+        footer.addWidget(close_btn)
+        root.addLayout(footer)
+
+        self._load_current()
+
+    def current_item(self) -> tuple[str, str]:
+        return self._items[self._idx % len(self._items)]
+
+    def _load_current(self):
+        sentence, hint = self.current_item()
+        self.counter_lbl.setText(f"{(self._idx % len(self._items)) + 1} / {len(self._items)}")
+        self.hint_lbl.setText(f"💬 Ma’no ishorasi: {hint}")
+        self.reveal_lbl.setText(sentence)
+        self.reveal_btn.setChecked(False)
+        self.reveal_lbl.hide()
+        self.diff_lbl.hide()
+        self.input_edit.clear()
+
+    def _toggle_reveal(self, checked: bool):
+        self.reveal_lbl.setVisible(checked)
+        self.reveal_btn.setText("🙈 Matnni yashirish" if checked else "👁 Matnni ko‘rsatish")
+
+    def play_current(self, slow: bool = False):
+        sentence, _ = self.current_item()
+        self.controller.speak_word(sentence, slow=slow)
+
+    def next_sentence(self):
+        self._idx = (self._idx + 1) % len(self._items)
+        self._load_current()
+        self.feedback_lbl.setText("🎧 Yangi jumla tayyor! Eshitib yozing.")
+
+    def check_dictation(self) -> dict | None:
+        sentence, _ = self.current_item()
+        typed = self.input_edit.toPlainText().strip()
+        if not typed:
+            self.feedback_lbl.setText("Avval eshitgan matningizni yuqoridagi maydonga yozing.")
+            return None
+        from brave_voice_dialect import score_pronunciation
+        report = score_pronunciation(sentence, typed)
+        self._scores.append(float(report['accuracy']))
+        avg = sum(self._scores) / len(self._scores)
+        self.avg_lbl.setText(f"O‘rtacha: {avg:.1f}%")
+        if report.get('html_diff'):
+            self.diff_lbl.setText(f"<b>[{report.get('grade', 'B')}]</b> &nbsp; {report['html_diff']}")
+            self.diff_lbl.show()
+        self.reveal_btn.setChecked(True)
+        earned_xp = 10 if report['accuracy'] >= 70.0 else 5
+        self.controller.record_study_session(xp=earned_xp)
+        if report['accuracy'] < 80.0:
+            mistakes = list(self.controller.state.get('mistake_log') or [])
+            mistakes.insert(0, {
+                'question': f"[Diktant · {self._level}] Eshitib yozish mashqi",
+                'chosen': typed[:100],
+                'correct': sentence[:100],
+                'lang': self._lang_code,
+                'date': date.today().isoformat(),
+            })
+            self.controller.state['mistake_log'] = mistakes[:60]
+            save_state(self.controller.state)
+        missed_txt = f"  |  E’tibor bering: {', '.join(report['missed'][:6])}" if report['missed'] else ""
+        self.feedback_lbl.setText(
+            f"🎯 Diktant aniqligi: {report['accuracy']:.1f}% ({report['grade']}) · +{earned_xp} XP — {report['verdict']}{missed_txt}"
+        )
+        return report
+
+    def save_current_phrase(self) -> bool:
+        sentence, hint = self.current_item()
+        ok = self.controller.add_vocab_entry(sentence[:80], hint[:120], mnemonic="Audio diktantdan saqlangan")
+        if ok:
+            self.feedback_lbl.setText("📚 Jumla shaxsiy lug‘atingizga saqlandi!")
+        return ok
+
+
 def build_tutor_chat_bar(win, layout: QVBoxLayout):
     """Compact interactive bar at the top of the Chat panel for instant Language, Level, Role, Quiz, and Professor Tools."""
     from pathlib import Path
@@ -3604,6 +4849,13 @@ def build_tutor_chat_bar(win, layout: QVBoxLayout):
     win._tutor_quiz_btn.setToolTip("Markaziy ekranda 5 savollik CEFR sinov testini boshlash")
     win._tutor_quiz_btn.clicked.connect(tutor.launch_skill_quiz)
 
+    win._tutor_exam_btn = QPushButton("⏱ Imtihon")
+    win._tutor_exam_btn.setProperty('brave_literal_text', True)
+    win._tutor_exam_btn.setFixedHeight(25)
+    win._tutor_exam_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    win._tutor_exam_btn.setToolTip("Vaqtli Speaking va Writing imtihon simulyatorini ochish")
+    win._tutor_exam_btn.clicked.connect(tutor.open_exam_simulator)
+
     win._tutor_vocab_btn = QPushButton("📚 Lug‘at")
     win._tutor_vocab_btn.setProperty('brave_literal_text', True)
     win._tutor_vocab_btn.setFixedHeight(25)
@@ -3646,6 +4898,7 @@ def build_tutor_chat_bar(win, layout: QVBoxLayout):
     bar_layout.addWidget(win._tutor_level_box, 0)
     bar_layout.addWidget(win._tutor_role_box, 2)
     bar_layout.addWidget(win._tutor_quiz_btn, 0)
+    bar_layout.addWidget(win._tutor_exam_btn, 0)
     bar_layout.addWidget(win._tutor_vocab_btn, 0)
     bar_layout.addWidget(win._tutor_flashcard_btn, 0)
     bar_layout.addWidget(win._tutor_setup_btn, 0)

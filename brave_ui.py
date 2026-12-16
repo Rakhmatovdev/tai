@@ -375,7 +375,8 @@ def fit_header(win):
     compact = win.width() < 1180
     win._sub_lbl.setVisible(win.width() >= 1120)
     if hasattr(win, '_header_academy_btn'):
-        win._header_academy_btn.setVisible(win.width() >= 1220)
+        win._header_academy_btn.setVisible(win.width() >= 1080)
+        win._header_academy_btn.setMaximumWidth(230 if win.width() < 1260 else 400)
     win._ctrl_btn.setText('' if compact else t('Boshqaruv'))
     win._ctrl_btn.setFixedWidth(42 if compact else win._ctrl_btn.sizeHint().width())
 
@@ -693,6 +694,15 @@ def paint_voice_canvas(canvas):
         p.setPen(QColor(c.TEXT_MED))
         subtitle = p.fontMetrics().elidedText(sub_txt, Qt.TextElideMode.ElideRight, width-48)
         p.drawText(QRectF(24, 102, width-48, 22), Qt.AlignmentFlag.AlignCenter, subtitle)
+        if height >= 520:
+            try:
+                from core.voice_style import style_badge_summary
+                badge_txt = p.fontMetrics().elidedText(f"🎙️ {style_badge_summary()}", Qt.TextElideMode.ElideRight, width-64)
+                p.setFont(font(8, True))
+                p.setPen(QColor(c.PRI))
+                p.drawText(QRectF(32, 123, width-64, 18), Qt.AlignmentFlag.AlignCenter, badge_txt)
+            except Exception:
+                pass
 
     status_y = height - (100 if compact else 146)
     band_top = 102 if compact else 146

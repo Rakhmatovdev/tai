@@ -25,7 +25,7 @@ class CoreTests(unittest.TestCase):
 
     def test_registry_has_66_real_prompts_or_actions_and_translations(self):
         from brave_i18n import translate
-        self.assertEqual(len(COMMANDS),66);self.assertEqual(len(INDEX),66)
+        self.assertEqual(len(COMMANDS),73);self.assertEqual(len(INDEX),73)
         for row in COMMANDS:
             self.assertNotEqual(bool(row.action),bool(row.instruction),row.name)
             self.assertIn(category(row),('ai','code','chat','tools'))

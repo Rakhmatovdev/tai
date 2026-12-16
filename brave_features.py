@@ -482,7 +482,16 @@ def build_features(win,layout):
     tools.setMenu(menu);row.addWidget(tools)
     menu.aboutToShow.connect(lambda:[action.setText(t(title)) for action,(title,_) in zip(menu.actions(),entries)])
     menu.setStyleSheet(f'QMenu {{background:{c.PANEL};color:{c.TEXT};border:1px solid {c.BORDER};padding:5px;}} QMenu::item {{padding:9px 16px;}} QMenu::item:selected {{background:{c.PRI_GHO};color:{c.PRI};}}')
-    for key,callback in [('Ctrl+F',lambda:__import__('brave_chat_search').open_search(win)),('Ctrl+L',lambda:win._input.setFocus()),('Ctrl+Shift+E',lambda:export_chat(win)),('F1',lambda:shortcut_help(win))]:
+    for key,callback in [
+        ('Ctrl+F',lambda:__import__('brave_chat_search').open_search(win)),
+        ('Ctrl+L',lambda:win._input.setFocus()),
+        ('Ctrl+Shift+E',lambda:export_chat(win)),
+        ('Ctrl+=',lambda:__import__('brave_chat').adjust_chat_font(win,+1)),
+        ('Ctrl++',lambda:__import__('brave_chat').adjust_chat_font(win,+1)),
+        ('Ctrl+-',lambda:__import__('brave_chat').adjust_chat_font(win,-1)),
+        ('Ctrl+0',lambda:__import__('brave_chat').adjust_chat_font(win,None)),
+        ('F1',lambda:shortcut_help(win)),
+    ]:
         shortcut=QShortcut(QKeySequence(key),win);shortcut.activated.connect(callback)
     win._reply_mode=QComboBox()
     win._reply_mode.setMaximumWidth(220)

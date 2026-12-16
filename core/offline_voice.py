@@ -113,7 +113,11 @@ def capture(stop,cancelled,allowed,preview=None,auto_stop=False,on_amp=None,sile
 
 
 def word_error_rate(reference,hypothesis):
-    def words(text):return re.findall(r"[\w‘’']+",text.casefold().replace('‘',"'").replace('’',"'"))
+    def words(text):
+        cleaned = str(text or '').casefold()
+        for ap in ('‘', '’', 'ʻ', 'ʼ', 'ʹ', '`', '´', 'ʽ'):
+            cleaned = cleaned.replace(ap, "'")
+        return re.findall(r"[\w']+", cleaned)
     expected,actual=words(reference),words(hypothesis)
     if not expected:raise ValueError('Kutilgan matnni kiriting.')
     previous=list(range(len(actual)+1))

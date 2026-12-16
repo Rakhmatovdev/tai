@@ -177,6 +177,27 @@ def run_action(win,action,body):
     elif action=='voice':
         from brave_local_voice import open_voice
         open_voice(win)
+    elif action=='dialect':
+        from brave_voice_dialect import open_voice_dialect_studio
+        open_voice_dialect_studio(win)
+    elif action=='tutor':
+        tutor=getattr(win,'_language_tutor',None)
+        if tutor is not None:tutor.open_dialog()
+    elif action=='vocab':
+        tutor=getattr(win,'_language_tutor',None)
+        if tutor is not None:tutor.open_academy_hub()
+    elif action=='flashcards':
+        tutor=getattr(win,'_language_tutor',None)
+        if tutor is not None:tutor.open_flashcards()
+    elif action=='exam':
+        tutor=getattr(win,'_language_tutor',None)
+        if tutor is not None:tutor.open_exam_simulator()
+    elif action=='dictation':
+        tutor=getattr(win,'_language_tutor',None)
+        if tutor is not None:tutor.open_dictation_trainer()
+    elif action=='mistakes':
+        tutor=getattr(win,'_language_tutor',None)
+        if tutor is not None:tutor.open_mistake_bank()
     elif action=='benchmark':
         from brave_local_lab import open_lab
         open_lab(win)

@@ -2604,8 +2604,10 @@ class BraveLive:
                 from core.connectivity import connection_failure
                 if connection_failure(e):
                     self.ui.notify_connection_lost()
-                print(f"[BRAVE] Error ({type(e).__name__}): {e}")
-                traceback.print_exc()
+                    print(f"[BRAVE] Network unreachable ({type(e).__name__}: {e})")
+                else:
+                    print(f"[BRAVE] Error ({type(e).__name__}): {e}")
+                    traceback.print_exc()
 
                 # Out of quota, or this model is not available to this key —
                 # step down the ladder and reconnect straight away. This is the
@@ -2662,7 +2664,7 @@ class BraveLive:
                     while not self.ui._win._ready:
                         await asyncio.sleep(1)
                     print("[BRAVE] New API key saved — reconnecting...")
-                    _conn_backoff = 3
+                    self._conn_backoff = 3
                     continue
 
                 # Network / timeout errors — log clearly and back off

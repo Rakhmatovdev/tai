@@ -465,9 +465,10 @@ _DIALECT_RULES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"\bbo'ldi\b", "bo'pti"),
     ),
     'fargona': (
-        (r'yapman\b', 'yapman'),
-        (r'\bkeling\b', 'keling-da'),
-        (r'\byaxshimisiz\b', 'yaxshimisiz, salomatmisiz'),
+        (r'\bkeling\b(?!-da)', 'keling-da'),
+        (r'\bkelavering\b(?!-da)', 'kelavering-da'),
+        (r'\byaxshimisiz\b(?!,\s*salomatmisiz)', 'yaxshimisiz, salomatmisiz'),
+        (r'\bmarhamat\b(?!,\s*keling-da)', 'marhamat, keling-da'),
     ),
     'samarqand_buxoro': (
         (r'\bkelyapti\b', 'kelopti'),
@@ -481,18 +482,26 @@ _DIALECT_RULES: dict[str, tuple[tuple[str, str], ...]] = {
     'xorazm': (
         (r'\bkelinglar\b', 'galingla'),
         (r'\bkeling\b', 'galing'),
+        (r'\bkelyapman\b', 'galyabman'),
+        (r'\bkelyapsiz\b', 'galyabsiz'),
         (r'\bkelyapti\b', 'galyabdi'),
+        (r'\bboryapman\b', 'baryabman'),
         (r'\bboryapti\b', 'baryabdi'),
         (r'yapti\b', 'yabdi'),
         (r'yapman\b', 'yabman'),
         (r'yapsiz\b', 'yabsiz'),
         (r'\bnima gaplar\b', 'nima gapla'),
+        (r'\bqayerda\b', 'nerda'),
+        (r'\bqayerga\b', 'nera'),
     ),
     'qashqadaryo_surxon': (
         (r'\bkelyapti\b', 'kelayapti'),
         (r'\bboryapti\b', 'borayapti'),
         (r'\bqilyapti\b', 'qilayapti'),
-        (r'([^aeiouo‘])\byapti\b', r'\1ayapti'),
+        (r'([bcdfghjklmnpqrstvxyz])yapman\b', r'\1ayapman'),
+        (r'([bcdfghjklmnpqrstvxyz])yapsiz\b', r'\1ayapsiz'),
+        (r'([bcdfghjklmnpqrstvxyz])yapsan\b', r'\1ayapsan'),
+        (r'([bcdfghjklmnpqrstvxyz])yapti\b', r'\1ayapti'),
     ),
 }
 
@@ -505,11 +514,12 @@ def apply_uzbek_dialect_text(text: str, dialect_key: str = 'adabiy') -> str:
     for pattern, repl in _DIALECT_RULES[dialect_key]:
         def _match_case(m: re.Match, replacement: str = repl) -> str:
             src = m.group(0)
+            expanded = m.expand(replacement)
             if src.isupper():
-                return replacement.upper()
+                return expanded.upper()
             if src[:1].isupper():
-                return replacement[:1].upper() + replacement[1:]
-            return replacement
+                return expanded[:1].upper() + expanded[1:]
+            return expanded
         out = re.sub(pattern, _match_case, out, flags=re.IGNORECASE)
     return out
 
@@ -595,15 +605,15 @@ def _wsola_stretch(audio: np.ndarray, speed: float, sr: int) -> np.ndarray:
                 lo = max(0, nominal - tol)
                 hi = min(n - win_len, nominal + tol)
                 if hi > lo:
-                    # Coarse-to-fine step=2 for <2ms CPU cost
-                    candidates = range(lo, hi + 1, 2)
-                    best_corr = -1e30
-                    for cand in candidates:
-                        seg = x[cand:cand + win_len]
-                        score = float(np.dot(ref, seg)) / (math.sqrt(float(np.dot(seg, seg)) * ref_energy) + 1e-8)
-                        if score > best_corr:
-                            best_corr = score
-                            best_pos = cand
+                    windows = np.lib.stride_tricks.sliding_window_view(
+                        x[lo:hi + win_len], win_len
+                    )[::2]
+                    if windows.shape[0] > 0:
+                        dots = windows @ ref
+                        energies = np.einsum('ij,ij->i', windows, windows)
+                        scores = dots / (np.sqrt(energies * ref_energy) + 1e-8)
+                        best_idx = int(np.argmax(scores))
+                        best_pos = lo + best_idx * 2
 
         y[out_pos:out_pos + win_len] += x[best_pos:best_pos + win_len] * win
         norm[out_pos:out_pos + win_len] += win * win

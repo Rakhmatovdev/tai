@@ -1,6 +1,7 @@
 """Interactive Studio for Uzbek Dialects, Voice Gender, Emotional Tone, Speed, and Pronunciation Shadowing."""
 from __future__ import annotations
 
+import html
 import re
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -17,27 +18,130 @@ from core.voice_style import (
     style_badge_summary,
 )
 
+_CYR_TO_LAT_PAIRS = {
+    'ў': "o'", 'ғ': "g'", 'ш': 'sh', 'ч': 'ch', 'ё': 'yo',
+    'ю': 'yu', 'я': 'ya', 'ц': 'ts', 'щ': 'sh',
+}
+_CYR_TO_LAT_CHARS = dict(zip(
+    'абвгдежзиклмнопрстуфхқҳйэ',
+    'abvgdejziklmnoprstufxqhy' + 'e',
+))
+_TONGUE_TWISTERS = (
+    "Bir tup tut, bir tup tutning tagida bir tup turp; tut turpni turtib turibdimi, turp tutni turtib turibdimi?",
+    "Oq choynakka oq qopqoq, ko‘k choynakka ko‘k qopqoq.",
+    "Qishda qattiq qor yog‘di, qishloq qariyalari qor kurab qo‘llari qotdi.",
+    "Salimning saroyida sakkizta sariq sandiq, sakkizalasida ham sarxil sabzi.",
+)
+_ACADEMIC_SAMPLES = (
+    "Assalomu alaykum! Bugungi ma’ruzamizda nutq madaniyati, mantiqiy urg‘u va adabiy talaffuz me’yorlarini tahlil qilamiz.",
+    "Til — millatning ma’naviy ko‘zgusi bo‘lib, ravon va aniq fikrlash har bir mutaxassisning eng muhim fazilatidir.",
+)
+
+
+def _canonical_phonetic_token(token: str) -> str:
+    """Normalize Uzbek Cyrillic/Latin variants into one comparable phonetic form."""
+    cleaned = (token or '').casefold()
+    for ap in ('‘', '’', 'ʻ', 'ʼ', 'ʹ', '`', '´', 'ʽ'):
+        cleaned = cleaned.replace(ap, "'")
+    if not any('\u0400' <= ch <= '\u04ff' for ch in cleaned):
+        return cleaned
+    out = []
+    for ch in cleaned:
+        if ch in ('ъ', 'ь'):
+            continue
+        if ch in _CYR_TO_LAT_PAIRS:
+            out.append(_CYR_TO_LAT_PAIRS[ch])
+        else:
+            out.append(_CYR_TO_LAT_CHARS.get(ch, ch))
+    return ''.join(out)
+
+
+def _levenshtein_le1(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(1 for x, y in zip(a, b) if x != y) <= 1
+    if len(a) < len(b):
+        a, b = b, a
+    i = j = diffs = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            i += 1
+    return True
+
+
+def _is_near_phonetic(exp_tok: str, act_tok: str) -> bool:
+    if not exp_tok or not act_tok or exp_tok == act_tok:
+        return False
+    def _skeleton(s: str) -> str:
+        return (s.replace("o'", 'o').replace("g'", 'g')
+                 .replace('x', 'h').replace('q', 'k').replace("'", ''))
+    if _skeleton(exp_tok) == _skeleton(act_tok):
+        return True
+    return len(exp_tok) >= 4 and len(act_tok) >= 4 and _levenshtein_le1(exp_tok, act_tok)
+
 
 def score_pronunciation(expected: str, actual: str) -> dict:
-    """Compare target phrase with spoken/transcribed phrase and return accuracy + word-level diff."""
-    def _tokens(txt: str) -> list[str]:
-        cleaned = (txt or '').casefold()
-        for ap in ('‘', '’', 'ʻ', 'ʼ', '`', '´'):
+    """Compare target phrase with spoken/transcribed phrase and return accuracy, grade, and HTML diff."""
+    def _raw_tokens(txt: str) -> list[str]:
+        cleaned = (txt or '')
+        for ap in ('‘', '’', 'ʻ', 'ʼ', 'ʹ', '`', '´', 'ʽ'):
             cleaned = cleaned.replace(ap, "'")
         return re.findall(r"[\w']+", cleaned)
 
-    exp_words = _tokens(expected)
-    act_words = _tokens(actual)
+    raw_exp = _raw_tokens(expected)
+    exp_words = [_canonical_phonetic_token(w) for w in raw_exp]
+    act_words = [_canonical_phonetic_token(w) for w in _raw_tokens(actual)]
     if not exp_words:
-        return {'accuracy': 0.0, 'wer': 1.0, 'matched': [], 'missed': [], 'verdict': 'Matn kiritilmagan'}
+        return {
+            'accuracy': 0.0, 'wer': 1.0, 'matched': [], 'near': [], 'missed': [],
+            'grade': 'D', 'html_diff': '', 'verdict': 'Matn kiritilmagan',
+        }
 
     from core.offline_voice import word_error_rate
     wer = float(word_error_rate(' '.join(exp_words), ' '.join(act_words)))
     accuracy = max(0.0, min(100.0, (1.0 - wer) * 100.0))
 
     act_set = set(act_words)
-    matched = [w for w in exp_words if w in act_set]
-    missed = [w for w in exp_words if w not in act_set]
+    matched: list[str] = []
+    near: list[str] = []
+    missed: list[str] = []
+    diff_spans: list[str] = []
+
+    for orig_w, exp_w in zip(raw_exp, exp_words):
+        esc = html.escape(orig_w)
+        if exp_w in act_set:
+            matched.append(exp_w)
+            diff_spans.append(f'<span style="color:#85ccae;font-weight:600;">{esc}</span>')
+        elif any(_is_near_phonetic(exp_w, act_w) for act_w in act_words):
+            near.append(exp_w)
+            diff_spans.append(f'<span style="color:#f5b783;font-weight:600;">{esc}</span>')
+        else:
+            missed.append(exp_w)
+            diff_spans.append(f'<span style="color:#f18b98;text-decoration:underline;">{esc}</span>')
+
+    if near:
+        soft_acc = ((len(matched) + 0.65 * len(near)) / len(exp_words)) * 100.0
+        accuracy = max(accuracy, min(98.5, soft_acc))
+
+    if accuracy >= 95.0:
+        grade = 'A+'
+    elif accuracy >= 85.0:
+        grade = 'A'
+    elif accuracy >= 70.0:
+        grade = 'B'
+    elif accuracy >= 50.0:
+        grade = 'C'
+    else:
+        grade = 'D'
 
     if accuracy >= 90.0:
         verdict = "🌟 A’lo talaffuz! Deyarli xatosiz va ravon."
@@ -52,7 +156,10 @@ def score_pronunciation(expected: str, actual: str) -> dict:
         'accuracy': round(accuracy, 1),
         'wer': round(wer, 3),
         'matched': matched,
+        'near': near,
         'missed': missed,
+        'grade': grade,
+        'html_diff': ' '.join(diff_spans),
         'verdict': verdict,
     }
 
@@ -68,6 +175,8 @@ class VoiceDialectDialog(QDialog):
         self.win = win
         self.state = load_voice_style()
         self._custom_preview_edited = False
+        self._twister_idx = 0
+        self._academic_idx = 0
         c = colors()
 
         title_txt = t('Ovoz, Sheva va Talaffuz Studiyasi')
@@ -262,7 +371,21 @@ class VoiceDialectDialog(QDialog):
         lb_title.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
         lb_head.addWidget(lb_title)
         lb_head.addStretch()
-        reset_sample_btn = QPushButton(t('🔄 Sheva namunasini qo‘yish'))
+        twister_btn = QPushButton(t('🔥 Tez aytish'))
+        twister_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        twister_btn.setToolTip(t('Ravonlik va diktsiya uchun o‘zbekcha tez aytish mashqi'))
+        twister_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 9px;font-size:11px;}')
+        twister_btn.clicked.connect(self._set_twister_text)
+        lb_head.addWidget(twister_btn)
+
+        academic_btn = QPushButton(t('🎓 Akademik nutq'))
+        academic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        academic_btn.setToolTip(t('Adabiy va akademik notiqlik mashqi'))
+        academic_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 9px;font-size:11px;}')
+        academic_btn.clicked.connect(self._set_academic_text)
+        lb_head.addWidget(academic_btn)
+
+        reset_sample_btn = QPushButton(t('🔄 Sheva namunasi'))
         reset_sample_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         reset_sample_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 9px;font-size:11px;}')
         reset_sample_btn.clicked.connect(self._reset_sample_text)
@@ -317,6 +440,16 @@ class VoiceDialectDialog(QDialog):
         shadow_row.addWidget(self.record_shadow_btn)
         shadow_row.addWidget(self.check_pron_btn)
         lb_lay.addLayout(shadow_row)
+
+        self.diff_lbl = QLabel('')
+        self.diff_lbl.setWordWrap(True)
+        self.diff_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.diff_lbl.setFont(font(10))
+        self.diff_lbl.setStyleSheet(
+            f'background:{c.BG};border:1px solid {c.BORDER};border-radius:8px;padding:6px 10px;'
+        )
+        self.diff_lbl.hide()
+        lb_lay.addWidget(self.diff_lbl)
 
         self.feedback_lbl = QLabel(t('💡 Maslahat: Lokal o‘zbek AI ovozi yuklangan bo‘lsa internetsiz ishlaydi, aks holda Windows ovozi qo‘llanadi.'))
         self.feedback_lbl.setWordWrap(True)
@@ -397,7 +530,22 @@ class VoiceDialectDialog(QDialog):
 
     def _reset_sample_text(self):
         self._custom_preview_edited = False
+        self.diff_lbl.hide()
         self._set_preview_programmatically(preview_sentence(self.current_draft_style()))
+
+    def _set_twister_text(self):
+        self._custom_preview_edited = True
+        self.diff_lbl.hide()
+        phrase = _TONGUE_TWISTERS[self._twister_idx % len(_TONGUE_TWISTERS)]
+        self._twister_idx += 1
+        self._set_preview_programmatically(phrase)
+
+    def _set_academic_text(self):
+        self._custom_preview_edited = True
+        self.diff_lbl.hide()
+        phrase = _ACADEMIC_SAMPLES[self._academic_idx % len(_ACADEMIC_SAMPLES)]
+        self._academic_idx += 1
+        self._set_preview_programmatically(phrase)
 
     def _refresh_styles(self):
         from brave_ui import button_style, colors
@@ -463,14 +611,25 @@ class VoiceDialectDialog(QDialog):
         target = self.preview_input.toPlainText().strip()
         spoken = self.spoken_input.text().strip()
         if not spoken:
+            self.diff_lbl.hide()
             self.feedback_lbl.setText(t('Avval jumlani mikrofon orqali ayting yoki pastdagi maydonga yozing.'))
             return
         report = score_pronunciation(target, spoken)
+        if report.get('html_diff'):
+            self.diff_lbl.setText(
+                f"<b>[{report.get('grade', 'B')}]</b> &nbsp; {report['html_diff']}"
+            )
+            self.diff_lbl.show()
+        else:
+            self.diff_lbl.hide()
+        near_txt = f"  |  Yaqin: {', '.join(report['near'][:4])}" if report.get('near') else ""
         missed_txt = (
             f"  |  E’tibor bering: {', '.join(report['missed'][:6])}"
             if report['missed'] else "  |  Barcha kalit so‘zlar to‘liq aytildi!"
         )
-        self.feedback_lbl.setText(f"🎯 Talaffuz aniqligi: {report['accuracy']:.1f}% — {report['verdict']}{missed_txt}")
+        self.feedback_lbl.setText(
+            f"🎯 Talaffuz aniqligi: {report['accuracy']:.1f}% ({report.get('grade', '')}) — {report['verdict']}{near_txt}{missed_txt}"
+        )
 
     def apply_and_save(self):
         saved = save_voice_style(self.current_draft_style())

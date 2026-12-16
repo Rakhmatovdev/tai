@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,9 +18,36 @@ from PyQt6.QtWidgets import (
 from brave_i18n import translate as t
 
 
+_chat_font_size = 10
+
+
+def chat_font_size() -> int:
+    return _chat_font_size
+
+
+def adjust_chat_font(win, delta: int | None = None) -> int:
+    global _chat_font_size
+    if delta is None:
+        _chat_font_size = 10
+    else:
+        _chat_font_size = max(8, min(16, _chat_font_size + int(delta)))
+    if win is not None and hasattr(win, '_log'):
+        win._log.retheme()
+    return _chat_font_size
+
+
 def design():
     from brave_ui import colors, font, icon, button_style
     return colors(), font, icon, button_style
+
+
+def _extract_code_blocks(markdown_text: str) -> str:
+    """Extract fenced code blocks from Markdown replies for 1-click copying."""
+    text = str(markdown_text or '')
+    blocks = [b.strip('\r\n') for b in re.findall(r'```[^\n`]*\n(.*?)```', text, flags=re.S) if b.strip()]
+    if not blocks:
+        blocks = [b.strip() for b in re.findall(r'```([^`\n]+)```', text) if b.strip()]
+    return '\n\n'.join(blocks)
 
 
 class MessageText(QTextBrowser):
@@ -28,7 +56,7 @@ class MessageText(QTextBrowser):
         super().__init__(parent)
         c, font, _, _ = design()
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setFont(font(10))
+        self.setFont(font(chat_font_size()))
         self.setReadOnly(True)
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
@@ -170,12 +198,29 @@ class MessageCard(QFrame):
             copy.setStyleSheet(button_style()+'QPushButton {border: none; background: transparent; padding: 3px 0; text-align: left;}')
             copy.clicked.connect(lambda: self.copy_answer(copy,text))
             footer.addWidget(copy)
+            if _extract_code_blocks(text):
+                copy_code = QPushButton(t('Kodni nusxalash'))
+                copy_code.setObjectName('BraveCopyCode')
+                copy_code.setIcon(icon('terminal', c.PRI, 14))
+                copy_code.setFont(font(8))
+                copy_code.setCursor(Qt.CursorShape.PointingHandCursor)
+                copy_code.setStyleSheet(button_style() + f'QPushButton {{border: none; background: transparent; padding: 3px 4px; color: {c.PRI};}}')
+                copy_code.clicked.connect(lambda: self.copy_code_blocks(copy_code, text))
+                footer.addWidget(copy_code)
             actions = QPushButton(t('AI amallari'))
             actions.setObjectName('BraveAnswerActions')
             actions.setFont(font(8))
             actions.setStyleSheet(button_style()+'QPushButton {border: none; background: transparent; padding: 3px 0;}')
             actions.clicked.connect(lambda: self.open_actions(text))
             footer.addWidget(actions)
+            quote_btn = QPushButton(t('Iqtibos'))
+            quote_btn.setObjectName('BraveQuoteAnswer')
+            quote_btn.setFont(font(8))
+            quote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            quote_btn.setToolTip(t('Javobdan iqtibos olib savol berish'))
+            quote_btn.setStyleSheet(button_style() + f'QPushButton {{border: none; background: transparent; padding: 3px 4px; color: {c.TEXT_MED};}}')
+            quote_btn.clicked.connect(lambda: self.quote_answer(text))
+            footer.addWidget(quote_btn)
             save_vocab_btn = QPushButton("📚 Lug‘atga+")
             save_vocab_btn.setObjectName('BraveSaveVocab')
             save_vocab_btn.setProperty('brave_literal_text', True)
@@ -224,6 +269,22 @@ class MessageCard(QFrame):
             selected = self.body.textCursor().selectedText().replace('\u2029', '\n')
             open_text_actions(owner, selected or text)
 
+    def quote_answer(self, text):
+        owner = self
+        while owner is not None and not hasattr(owner, '_input'):
+            owner = owner.parentWidget()
+        if owner is None or not hasattr(owner, '_input'):
+            return
+        selected = self.body.textCursor().selectedText().replace('\u2029', '\n').strip()
+        base = (selected or str(text or '').split('\n\n---\n')[0]).strip()
+        if not base:
+            return
+        snippet = ' '.join(base.splitlines())[:220].strip()
+        quoted = f"> {snippet}\n\n"
+        existing = owner._input.text()
+        owner._input.setText(quoted + existing if existing else quoted)
+        owner._input.setFocus()
+
     def save_to_vocab(self, button, text):
         owner = self
         while owner is not None and not (hasattr(owner, '_language_tutor') or hasattr(owner, '_tutor_controller')):
@@ -244,8 +305,11 @@ class MessageCard(QFrame):
             from brave_local_voice import LocalVoice
             owner._local_voice = LocalVoice(owner)
         voice = owner._local_voice
+        orig_label = "🐢 0.7×" if slow else "🔊 O‘qish"
         if getattr(voice, 'speaking', False):
             voice.cancel()
+            if button is not None and not sip.isdeleted(button):
+                button.setText(orig_label)
             return
         selected = self.body.textCursor().selectedText().replace('\u2029', '\n').strip()
         target_text = (selected or text).split('\n\n---\n')[0].strip()
@@ -255,7 +319,34 @@ class MessageCard(QFrame):
         style = dict(load_voice_style())
         if slow:
             style['speed'] = 'very_slow'
+        if button is not None and not sip.isdeleted(button):
+            button.setText("⏹" if slow else "⏹ To‘xtatish")
+            sig = getattr(voice, 'playback_done', None)
+            if sig is not None and hasattr(sig, 'connect'):
+                def _restore():
+                    try:
+                        sig.disconnect(_restore)
+                    except Exception:
+                        pass
+                    if not sip.isdeleted(button):
+                        button.setText(orig_label)
+                try:
+                    sig.connect(_restore)
+                except Exception:
+                    pass
         voice.say(target_text, force=True, style=style)
+
+    def copy_code_blocks(self, button, text):
+        code = _extract_code_blocks(text)
+        if not code:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard.text() != code:
+            self.window()._clipboard_self_value = code
+            clipboard.setText(code)
+        if button is not None and not sip.isdeleted(button):
+            button.setText(t('Kod nusxalandi'))
+            QTimer.singleShot(1400, lambda: None if sip.isdeleted(button) else button.setText(t('Kodni nusxalash')))
 
     def copy_answer(self,button,text):
         clipboard=QApplication.clipboard()
@@ -783,16 +874,23 @@ def build_input_row(win):
     win._send_btn.clicked.connect(win._send)
     win._send_btn.setEnabled(False)
     def _on_composer_changed():
+        from brave_i18n import language as _ui_lang
         raw = win._input.text()
         stripped = raw.strip()
-        win._send_btn.setEnabled(bool(stripped))
+        has_files = bool(getattr(win, '_drop_zone', None) and win._drop_zone.current_files())
+        win._send_btn.setEnabled(bool(stripped) or has_files)
         if stripped:
             words = len(stripped.split())
-            win._word_count_lbl.setText(f"{words} so‘z")
+            lang = _ui_lang()
+            unit = 'words' if lang == 'en' else ('сл.' if lang == 'ru' else 'so‘z')
+            win._word_count_lbl.setText(f"{words} {unit}")
+            win._word_count_lbl.setToolTip(f"{words} {unit} · {len(stripped)}")
             win._word_count_lbl.show()
         else:
             win._word_count_lbl.hide()
     win._input.textChanged.connect(_on_composer_changed)
+    if getattr(win, '_drop_zone', None) is not None:
+        win._drop_zone.files_changed.connect(_on_composer_changed)
     tools.addWidget(win._send_btn)
     content.addLayout(tools)
     row.addWidget(composer,1)

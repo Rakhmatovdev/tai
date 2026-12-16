@@ -45,6 +45,9 @@ ACTIONS = (
     Entry('academy-hub', 'Til akademiyasi: Shaxsiy lug‘at va Oltin formulalar', 'Lug‘at bazasi, Anki eksport va grammatika qoliplari', 'action', 'memory', 'academy vocab dictionary anki formulas lugat akademiya словарь формулы'),
     Entry('tutor-flashcards', 'Til akademiyasi: 3D Flashcard mashg‘uloti', 'Saqlangan so‘zlarni interaktiv kartochkalarda yodlash', 'action', 'file', 'flashcard spaced repetition memory cards kartochka повторение'),
     Entry('tutor-quiz', 'Til akademiyasi: 5-savollik CEFR sinov testi', 'Faol til bo‘yicha tezkor daraja va grammatika testi', 'action', 'sliders', 'quiz test cefr ielts exam sinov test тест экзамен'),
+    Entry('tutor-exam', 'Til akademiyasi: Imtihon simulyatori (Speaking & Writing)', 'Taymer va so‘z hisoblagich bilan IELTS / CEFR sinov imtihoni', 'action', 'sliders', 'exam mock ielts cefr timer writing speaking imtihon taymer sinov экзамен таймер'),
+    Entry('tutor-dictation', 'Til akademiyasi: Diktant va tinglash studiyasi', 'Eshitib yozish va rangli aniqlik tahlili', 'action', 'headphones', 'dictation listening diktant tinglash диктант аудирование'),
+    Entry('tutor-mistakes', 'Til akademiyasi: Xatolar daftari', 'Saqlangan xatolarni ko‘rish va qayta test topshirish', 'action', 'memory', 'mistakes errors review xatolar tahlil ошибки повторение'),
     Entry('model-duel', 'Ikki modelni taqqoslash', 'Ikki modelni taqqoslash', 'action', 'spark', 'duel compare models taqqoslash сравнение модели'),
     Entry('chat-folders', 'Chat papkalari va teglar', 'Chat papkalari va teglar', 'action', 'file', 'folder tags pinned papka teg папки теги закрепленные'),
     Entry('continue-answer', 'Davom ettir', 'Chegarada to‘xtagan javobni davom ettirish', 'action', 'chat', 'continue length truncated davom продолжить'),
@@ -117,6 +120,12 @@ def invoke(win, key):
         return tutor.open_flashcards()
     if key == 'tutor-quiz' and tutor is not None:
         return tutor.start_professor_quiz()
+    if key == 'tutor-exam' and tutor is not None:
+        return tutor.open_exam_simulator()
+    if key == 'tutor-dictation' and tutor is not None:
+        return tutor.open_dictation_trainer()
+    if key == 'tutor-mistakes' and tutor is not None:
+        return tutor.open_mistake_bank()
     if key=='model-duel':
         from brave_model_duel import open_duel
         return open_duel(win)

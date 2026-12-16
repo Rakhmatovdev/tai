@@ -35,7 +35,17 @@ def collect_checks(runtime,network_probe=probe_network,device_probe=None):
         finally:
             if client is not None:
                 client.close()
+        from core import uzbek_tts
+        vits_ok = uzbek_tts.ready()
+        try:
+            from core.voice_style import style_badge_summary
+            voice_profile = style_badge_summary()
+        except Exception:
+            voice_profile = '—'
         return [('Ollama · Offline', status, detail),
+                ('O‘zbekcha AI ovozi (VITS)', 'good' if vits_ok else 'warn',
+                 'Lokal o‘zbek ovozi tayyor (internetsiz ishlaydi).' if vits_ok else 'Yuklanmagan · Offline ovoz bo‘limidan yuklang.'),
+                ('Ovoz va sheva profili', 'info', voice_profile),
                 ('Audio', 'info', 'Offline ovoz suhbat menyusidan, mikrofon faqat yozishda ochiladi.'),
                 ('Lokal chat', 'info', 'Ollama: lokal chat va hujjatlar. Offline ovoz suhbat menyusida.')]+local_performance_checks(runtime)
     from core.audio_hotplug import endpoint_snapshot
@@ -119,7 +129,7 @@ class DiagnosticsDialog(QDialog):
     def __init__(self,win):
         super().__init__(win)
         from brave_ui import colors,font,button_style
-        self.win=win;self.busy=False
+        self.win=win;self.busy=False;self._last_results=[]
         c=colors();self.setWindowTitle(t('Diagnostika'));self.setFont(font(10));self.resize(650,530)
         self.setStyleSheet(f'QDialog {{background:{c.PANEL};color:{c.TEXT};}} QLabel {{font-family:"Segoe UI";}}')
         layout=QVBoxLayout(self);layout.setContentsMargins(22,18,22,18);layout.setSpacing(12)
@@ -142,10 +152,11 @@ class DiagnosticsDialog(QDialog):
         note.setWordWrap(True);note.setStyleSheet(f'color:{c.TEXT_DIM};');layout.addWidget(note)
         actions=QHBoxLayout()
         self.check=QPushButton(t('Qayta tekshirish'));self.check.clicked.connect(self.run)
+        self.copy_btn=QPushButton(t('Diagnostikani nusxalash'));self.copy_btn.clicked.connect(self.copy_report)
         refresh=QPushButton(t('Audio yangilash'));refresh.clicked.connect(self.refresh_audio)
         choose=QPushButton(t('Qurilma tanlash'));choose.clicked.connect(self.choose_audio)
         reconnect=QPushButton(t('Qayta ulanish'));reconnect.clicked.connect(self.reconnect)
-        for button in (self.check,refresh,choose,reconnect):button.setStyleSheet(button_style());actions.addWidget(button)
+        for button in (self.check,self.copy_btn,refresh,choose,reconnect):button.setStyleSheet(button_style());actions.addWidget(button)
         if getattr(win, '_active_provider', 'gemini') == 'ollama':
             refresh.setEnabled(False)
             choose.setEnabled(False)
@@ -169,19 +180,30 @@ class DiagnosticsDialog(QDialog):
 
     def present(self,results):
         from brave_ui import colors,font
-        c=colors();self.busy=False;self.check.setEnabled(True)
+        c=colors();self.busy=False;self.check.setEnabled(True);self._last_results=list(results or [])
         while self.rows.count():
             item=self.rows.takeAt(0)
             if item.widget():item.widget().deleteLater()
         self.summary.setText(t('Tekshiruv tugadi. Quyidagi holatlarni ko‘rib chiqing.'))
         for name,status,detail in results:
             color={'good':c.GREEN,'warn':c.ACC2,'error':c.RED,'info':c.TEXT_DIM}[status]
-            literal = name in ('Resurs profili', 'So‘nggi lokal so‘rov', 'Tezlik o‘lchovlari')
+            literal = name in ('Resurs profili', 'So‘nggi lokal so‘rov', 'Tezlik o‘lchovlari', 'Ovoz va sheva profili')
             row=QLabel('●  '+t(name)+'\n'+(detail if literal else t(detail)));row.setWordWrap(True);row.setFont(font(9))
             row.setTextFormat(Qt.TextFormat.PlainText)
             row.setProperty('brave_literal_text', True)
             row.setStyleSheet(f'color:{color};background:{c.PANEL2};border:1px solid {c.BORDER};border-radius:10px;padding:10px;')
             self.rows.addWidget(row)
+
+    def copy_report(self):
+        from PyQt6.QtWidgets import QApplication
+        lines = []
+        for name, status, detail in self._last_results:
+            literal = name in ('Resurs profili', 'So‘nggi lokal so‘rov', 'Tezlik o‘lchovlari', 'Ovoz va sheva profili')
+            lines.append(f'[{status.upper()}] {t(name)}: {detail if literal else t(detail)}')
+        report = '\n'.join(lines) or t('Tekshirilmoqda…')
+        QApplication.clipboard().setText(report)
+        self.summary.setText(t('Diagnostika nusxalandi.'))
+        return report
 
     def refresh_audio(self):
         if self.win.on_audio_device_change:

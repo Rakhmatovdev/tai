@@ -85,6 +85,13 @@ COMMANDS += (
     Command('duel','Ikki modelni taqqoslash','duel',category='tools'),
     Command('continue','Chegarada to‘xtagan javobni davom ettirish','continue',category='chat'),
     Command('folders','Chat papkalari va teglar','folders',category='chat'),
+    Command('tutor','Til akademiyasi va ustoz sozlamalari','tutor',category='tools'),
+    Command('dialect','Ovoz, sheva va talaffuz studiyasi','dialect',category='tools'),
+    Command('vocab','Shaxsiy lug‘at va akademiya markazi','vocab',category='tools'),
+    Command('flashcards','Flashcard interval takrorlash mashqi','flashcards',category='tools'),
+    Command('exam','Vaqtli Speaking va Writing imtihon simulyatori','exam',category='tools'),
+    Command('dictation','Audio diktant va tinglab tushunish mashqi','dictation',category='tools'),
+    Command('mistakes','Xatolar daftari va qayta mashq banki','mistakes',category='tools'),
 )
 INDEX={command.name:command for command in COMMANDS}
 CODE_COMMANDS=frozenset(row.name for row in COMMANDS if row.task=='code')|{'code'}
@@ -109,7 +116,9 @@ def example(command):
              'shorten':'/shorten @last', 'extract':'/extract Ism va summa: Ali, 42 dollar.'}
     return special.get(command.name,'/'+command.name+(' …' if not command.action else ''))
 ALIASES={'summary':'summarize','transcribe':'totext','ocr':'totext','text':'totext','deep':'think','quick':'fast','stop':'cancel',
-         'tarjima':'translate','xulosa':'summarize','reja':'plan','yordam':'help','newchat':'new'}
+         'tarjima':'translate','xulosa':'summarize','reja':'plan','yordam':'help','newchat':'new',
+         'ustoz':'tutor','sheva':'dialect','lugat':'vocab','kartochka':'flashcards','imtihon':'exam',
+         'diktant':'dictation','xatolar':'mistakes'}
 LANGUAGES={'uz':'Uzbek','en':'English','ru':'Russian','tr':'Turkish','de':'German','fr':'French','es':'Spanish','ar':'Arabic','zh':'Chinese','ko':'Korean','ja':'Japanese'}
 
 
