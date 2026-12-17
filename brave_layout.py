@@ -46,11 +46,15 @@ class LayoutState(QObject):
         QApplication.instance().aboutToQuit.connect(self.save_on_quit)
 
     def restore(self):
-        from brave_chat import set_chat_focus
+        from brave_chat import set_chat_focus, set_chat_font
         self.timer.stop()
         self.ready = False
         if self.remember:
             set_chat_focus(self.win, self.saved.get('focus') is True, persist=False)
+            if self.saved.get('chat_font_size') is not None:
+                set_chat_font(self.saved.get('chat_font_size'))
+                if hasattr(self.win, '_log'):
+                    self.win._log.retheme()
             rect = parse_geometry(self.saved.get('geometry'))
             if rect is not None:
                 areas = [screen.availableGeometry() for screen in QApplication.screens()]
@@ -59,6 +63,9 @@ class LayoutState(QObject):
                 self.win.setWindowState((self.win.windowState() & ~Qt.WindowState.WindowFullScreen & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowMaximized)
         else:
             set_chat_focus(self.win, False, persist=False)
+            set_chat_font(10)
+            if hasattr(self.win, '_log'):
+                self.win._log.retheme()
         QTimer.singleShot(0, self.finish_restore)
 
     def finish_restore(self):
@@ -82,6 +89,7 @@ class LayoutState(QObject):
             self.timer.start()
 
     def snapshot(self):
+        from brave_chat import chat_font_size
         data = {'version': 1, 'remember': self.remember}
         if self.remember:
             normal = self.win.normalGeometry() if self.win.isMaximized() or self.win.isFullScreen() else self.win.geometry()
@@ -89,7 +97,8 @@ class LayoutState(QObject):
                 normal = self.win.geometry()
             data.update(geometry=[normal.x(), normal.y(), normal.width(), normal.height()],
                 maximized=self.win.isMaximized() or (self.win.isFullScreen() and getattr(self.win, '_pre_fullscreen_maximized', False)),
-                focus=bool(getattr(self.win, '_chat_focus', False)))
+                focus=bool(getattr(self.win, '_chat_focus', False)),
+                chat_font_size=chat_font_size())
         return data
 
     def flush(self, force=False):

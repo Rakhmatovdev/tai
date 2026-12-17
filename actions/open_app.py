@@ -1,3 +1,5 @@
+import os
+import re
 import time
 import subprocess
 import platform
@@ -77,15 +79,19 @@ def _normalize(raw: str) -> str:
 
     return raw  
 
+_URI_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{1,31}:[A-Za-z0-9._/?=%-]*$")
+
+
 def _launch_windows(app_name: str) -> bool:
 
-    if shutil.which(app_name) or shutil.which(app_name.split(".")[0]):
+    resolved = shutil.which(app_name) or shutil.which(app_name.split(".")[0])
+    if resolved:
         try:
             subprocess.Popen(
-                app_name,
-                shell=True,
+                [resolved],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             time.sleep(1.5)
             return True
@@ -93,12 +99,14 @@ def _launch_windows(app_name: str) -> bool:
             print(f"[open_app] subprocess failed: {e}")
 
     if ":" in app_name:
+        if not _URI_SCHEME_RE.match(app_name):
+            return False
         try:
-            subprocess.Popen(f"start {app_name}", shell=True)
+            os.startfile(app_name)
             time.sleep(1.0)
             return True
         except Exception:
-            pass
+            return False
 
     try:
         import pyautogui

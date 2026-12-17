@@ -25,6 +25,17 @@ def chat_font_size() -> int:
     return _chat_font_size
 
 
+def set_chat_font(size: int) -> int:
+    """Set and clamp the global chat font size (8..16 pt)."""
+    global _chat_font_size
+    try:
+        parsed = int(size)
+    except (TypeError, ValueError):
+        parsed = 10
+    _chat_font_size = max(8, min(16, parsed))
+    return _chat_font_size
+
+
 def adjust_chat_font(win, delta: int | None = None) -> int:
     global _chat_font_size
     if delta is None:
@@ -33,6 +44,8 @@ def adjust_chat_font(win, delta: int | None = None) -> int:
         _chat_font_size = max(8, min(16, _chat_font_size + int(delta)))
     if win is not None and hasattr(win, '_log'):
         win._log.retheme()
+    if win is not None and getattr(win, '_layout_state', None) is not None:
+        win._layout_state.schedule()
     return _chat_font_size
 
 
