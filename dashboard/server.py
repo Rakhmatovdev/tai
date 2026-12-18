@@ -69,6 +69,13 @@ def _get_gemini_key() -> str | None:
 _KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
               if c not in ('O', 'I', 'L', '0', '1')]
 
+def safe_upload_filename(raw: str) -> str:
+    """Sanitize a client-supplied upload/download filename into a single safe basename."""
+    name = Path(str(raw or "")).name
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name).strip(". ")
+    return name or "upload"
+
+
 # ── AES-256-CBC ───────────────────────────────────────────────────────────────
 _AES_SALT = b'BRAVE-DASHBOARD-v1'
 
@@ -183,7 +190,7 @@ def _ensure_network_access(port: int) -> None:
         # ── Try running directly (succeeds when already admin) ────────────────
         try:
             r = subprocess.run(
-                [bat_path], capture_output=True, timeout=8, shell=True
+                ["cmd.exe", "/c", bat_path], capture_output=True, timeout=8
             )
             if r.returncode == 0:
                 print(f"[Dashboard] Firewall configured for port {port}.")
@@ -721,10 +728,7 @@ class DashboardServer:
 
         # ── File sharing ──────────────────────────────────────────────────────
 
-        def _safe_filename(raw: str) -> str:
-            name = Path(raw).name                          # strip path components
-            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name).strip(". ")
-            return name or "upload"
+        _safe_filename = safe_upload_filename
 
         if _UPLOAD_OK:
             @app.post("/api/upload")
@@ -801,9 +805,12 @@ class DashboardServer:
             tok = token.strip()
             if not tok or tok not in self._tokens:
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            safe = re.sub(r'[/\\]', '', filename)
-            path = self._uploads_dir / safe
-            if not path.exists() or not path.is_file():
+            if not filename or filename in (".", "..") or any(sep in filename for sep in ("/", "\\", "\x00")):
+                return JSONResponse({"error": "Invalid filename"}, status_code=400)
+            safe = safe_upload_filename(filename)
+            base_dir = self._uploads_dir.resolve()
+            path = (base_dir / safe).resolve()
+            if not path.is_relative_to(base_dir) or not path.exists() or not path.is_file():
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(path), filename=safe)
 

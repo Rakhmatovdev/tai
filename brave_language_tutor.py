@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import html
 import random
+import re
 import threading
 from datetime import date, datetime, timedelta, timezone
 
@@ -835,18 +836,18 @@ def build_study_report_markdown(
     total_msgs = sum(int(skill_counts.get(s.key, 0)) for s in SKILLS)
 
     lines = [
-        f"# 🎓 TAI Akademiya — Shaxsiy O‘quv Hisoboti ({lang_name})",
+        t("# 🎓 TAI Akademiya — Shaxsiy O‘quv Hisoboti ({lang_name})").format(lang_name=lang_name),
         "",
-        f"- **Maqsad til:** {lang_name} (`{lang_item.exam_system}`)",
-        f"- **Joriy CEFR darajasi:** `{level}`",
-        f"- **Faol AI Ustoz:** {t(role.title)}",
-        f"- **Kunlik streak:** {streak_stats.get('streak', 0)} kun (Jami faol kunlar: {streak_stats.get('total_days', 0)})",
-        f"- **Tajriba (XP) va Daraja:** {streak_stats.get('total_xp', 0)} XP · {streak_stats.get('rank', xp_rank_for(streak_stats.get('total_xp', 0)))} · Bugun: {streak_stats.get('daily_xp', 0)}/{streak_stats.get('daily_goal', 50)} XP",
-        f"- **Shaxsiy lug‘at:** {total_vocab} ta so‘z · Yodlangan: {len(mastered)} ({pct}%) · Takrorlash kerak: {len(review_needed)}",
-        f"- **Jami amaliy xabarlar:** {total_msgs} ta",
+        f"- **{t('Maqsad til')}:** {lang_name} (`{lang_item.exam_system}`)",
+        f"- **{t('Joriy CEFR darajasi')}:** `{level}`",
+        f"- **{t('Faol AI Ustoz')}:** {t(role.title)}",
+        f"- **{t('Kunlik streak')}:** {t('{n} kun (Jami faol kunlar: {total})').format(n=streak_stats.get('streak', 0), total=streak_stats.get('total_days', 0))}",
+        f"- **{t('Tajriba (XP) va Daraja')}:** {streak_stats.get('total_xp', 0)} XP · {t(streak_stats.get('rank', xp_rank_for(streak_stats.get('total_xp', 0))))} · {t('Bugun')}: {streak_stats.get('daily_xp', 0)}/{streak_stats.get('daily_goal', 50)} XP",
+        f"- **{t('Shaxsiy lug‘at')}:** {t('{n} ta so‘z · Yodlangan: {m} ({pct}%) · Takrorlash kerak: {r}').format(n=total_vocab, m=len(mastered), pct=pct, r=len(review_needed))}",
+        f"- **{t('Jami amaliy xabarlar')}:** {t('{n} ta').format(n=total_msgs)}",
         "",
-        "## 📊 7 Ta Ko‘nikma Bo‘yicha Faollik",
-        "| Ko‘nikma | Xabarlar soni | Imtihon mezonlari |",
+        t("## 📊 7 Ta Ko‘nikma Bo‘yicha Faollik"),
+        t("| Ko‘nikma | Xabarlar soni | Imtihon mezonlari |"),
         "| --- | ---: | --- |",
     ]
     for skill in SKILLS:
@@ -854,14 +855,14 @@ def build_study_report_markdown(
         lines.append(f"| {skill.short_title} | {cnt} | {skill.criteria_badge} |")
 
     lines.append("")
-    lines.append("## 📚 Shaxsiy Lug‘at va Holati")
+    lines.append(t("## 📚 Shaxsiy Lug‘at va Holati"))
     if not items:
-        lines.append("_Hozircha saqlangan so‘zlar yo‘q._")
+        lines.append(t("_Hozircha saqlangan so‘zlar yo‘q._"))
     else:
-        lines.append("| So‘z / Ibora | Ma’nosi | Kollokatsiya | Holati |")
+        lines.append(t("| So‘z / Ibora | Ma’nosi | Kollokatsiya | Holati |"))
         lines.append("| --- | --- | --- | --- |")
         for v in items[:100]:
-            status = "🌟 Yodlangan" if v.get('mastered') else "⏳ Takrorlash"
+            status = t("🌟 Yodlangan") if v.get('mastered') else t("⏳ Takrorlash")
             w = str(v.get('word', '')).replace('|', '/')
             m = str(v.get('meaning', '')).replace('|', '/')
             col = str(v.get('collocation', '')).replace('|', '/') or '—'
@@ -874,7 +875,7 @@ def build_study_report_markdown(
     ]
     if mistakes:
         lines.append("")
-        lines.append(f"## 📝 Xatolar Daftari ({len(mistakes)} ta takrorlash kerak)")
+        lines.append(t("## 📝 Xatolar Daftari ({n} ta takrorlash kerak)").format(n=len(mistakes)))
         for m in mistakes[:10]:
             q_txt = str(m.get('question', '')).replace('\n', ' ')
             lines.append(f"- **{q_txt}** — ❌ `{m.get('chosen', '')}` → ✅ `{m.get('correct', '')}`")
@@ -884,10 +885,10 @@ def build_study_report_markdown(
     weakest = min(practice_skills, key=lambda s: int(skill_counts.get(s.key, 0)))
     lines.extend([
         "",
-        "## 🎯 Professor Tavsiyasi (Keyingi Qadam)",
-        f"1. **Eng kam mashq qilingan bo‘lim:** `{weakest.title}` ({int(skill_counts.get(weakest.key, 0))} xabar) — bugun shu bo‘limda 10 daqiqa mashq qiling.",
-        f"2. **Lug‘at takrorlash:** Hozir {len(review_needed)} ta so‘z takrorlash navbatida turibdi — `🗂 Flashcard` tugmasi orqali mustahkamlang.",
-        "3. **Kundalik formula:** Har kuni 1 ta `📐 Oltin Formula` va 1 ta `🎯 5-Savollik Sinov` topshirish natijani barqaror oshiradi.",
+        t("## 🎯 Professor Tavsiyasi (Keyingi Qadam)"),
+        f"1. **{t('Eng kam mashq qilingan bo‘lim')}:** {t('`{skill}` ({cnt} xabar) — bugun shu bo‘limda 10 daqiqa mashq qiling.').format(skill=weakest.title, cnt=int(skill_counts.get(weakest.key, 0)))}",
+        f"2. **{t('Lug‘at takrorlash')}:** {t('Hozir {n} ta so‘z takrorlash navbatida turibdi — `🗂 Flashcard` tugmasi orqali mustahkamlang.').format(n=len(review_needed))}",
+        f"3. **{t('Kundalik formula')}:** {t('Har kuni 1 ta `📐 Oltin Formula` va 1 ta `🎯 5-Savollik Sinov` topshirish natijani barqaror oshiradi.')}",
         "",
     ])
     return "\n".join(lines)
@@ -1355,20 +1356,25 @@ class TutorController:
             return False
         bank = list(self.state.get('vocab_bank') or [])
         lang = self.state.get('target_language', 'en')
-        bank = [item for item in bank if not (item.get('word', '').lower() == word.lower() and item.get('lang') == lang)]
-        bank.insert(0, {
+        existing = next(
+            (item for item in bank if item.get('word', '').lower() == word.lower() and item.get('lang', lang) == lang),
+            None,
+        )
+        bank = [item for item in bank if not (item.get('word', '').lower() == word.lower() and item.get('lang', lang) == lang)]
+        entry = {
             'word': word,
             'meaning': meaning,
             'collocation': (collocation or '').strip()[:120],
             'mnemonic': (mnemonic or '').strip()[:140],
             'lang': lang,
-            'mastered': False,
-            'review_count': 0,
-            'interval_days': 0,
-            'ease': 2.5,
-            'next_review': '',
-            'last_rating': '',
-        })
+            'mastered': bool(existing.get('mastered', False)) if existing else False,
+            'review_count': int(existing.get('review_count', 0) or 0) if existing else 0,
+            'interval_days': int(existing.get('interval_days', 0) or 0) if existing else 0,
+            'ease': float(existing.get('ease', 2.5) or 2.5) if existing else 2.5,
+            'next_review': str(existing.get('next_review', '') or '') if existing else '',
+            'last_rating': str(existing.get('last_rating', '') or '') if existing else '',
+        }
+        bank.insert(0, entry)
         self.state['vocab_bank'] = bank[:MAX_VOCAB_BANK]
         save_state(self.state)
         self.refresh_ui()
@@ -1536,16 +1542,20 @@ class TutorController:
                 save_state(self.state)
             note = q.get('note', '')
             if hasattr(self.win, '_quiz_note_lbl') and note:
-                prefix = '✅ Professor tasdig‘i: ' if is_ok else '❌ Professor izohi: '
+                prefix = t('✅ Professor tasdig‘i: ') if is_ok else t('❌ Professor izohi: ')
                 self.win._quiz_note_lbl.setText(prefix + note)
                 self.win._quiz_note_lbl.show()
             return is_ok
 
-        topic_title = f"TAI · {lang_name} ({level}) · {skill.short_title} Sinovi"
+        topic_title = t("TAI · {lang_name} ({level}) · {skill} Sinovi").format(
+            lang_name=lang_name, level=level, skill=skill.short_title
+        )
         if hasattr(self.win, '_show_quiz'):
             self.win._show_quiz(topic_title, base_questions[:5], grader=_grader)
             if hasattr(self.win, '_log'):
-                self.win._log.append_log(f"SYS: 🎯 Markaziy ekranda '{topic_title}' interaktiv testi boshlandi!")
+                self.win._log.append_log(
+                    t("SYS: 🎯 Markaziy ekranda '{title}' interaktiv testi boshlandi!").format(title=topic_title)
+                )
 
     def trigger_professor_action(self, action_key: str):
         """Populate or transform the chat input with a 30-year Professor specialized prompt."""
@@ -1790,6 +1800,79 @@ class TutorController:
             lines.append(f"{word}\t{back}\t{tag}\n")
         return "".join(lines)
 
+    def import_vocab_text(self, raw_text: str) -> int:
+        """Import CSV or Anki TSV vocabulary rows into the active language bank."""
+        import csv as csv_module
+        import io
+        cleaned_raw = str(raw_text or '').lstrip('\ufeff')
+        if not cleaned_raw.strip():
+            return 0
+        lines = [ln for ln in cleaned_raw.splitlines() if ln.strip() and not ln.lstrip().startswith('#')]
+        if not lines:
+            return 0
+        is_tab = '#separator:tab' in cleaned_raw.lower() or any('\t' in ln for ln in lines[:5])
+        reader = csv_module.reader(io.StringIO('\n'.join(lines)), delimiter='\t' if is_tab else ',')
+
+        def _strip_anki_html(val: str) -> str:
+            txt = re.sub(r'<br\s*/?>', '\n', str(val or ''), flags=re.I)
+            txt = re.sub(r'<[^>]+>', '', txt)
+            return html.unescape(txt).strip()
+
+        lang = self.state.get('target_language', 'en')
+        bank = list(self.state.get('vocab_bank') or [])
+        imported = 0
+        for row_idx, cols in enumerate(reader):
+            if len(cols) < 2:
+                continue
+            word = _strip_anki_html(cols[0]).splitlines()[0][:80] if cols[0] else ''
+            colloc = ''
+            mnem = ''
+            if is_tab and ('<br' in cols[1].lower() or '🔗' in cols[1] or '💡' in cols[1]):
+                parts = [p.strip() for p in _strip_anki_html(cols[1]).splitlines() if p.strip()]
+                meaning = parts[0][:120] if parts else ''
+                for extra in parts[1:]:
+                    if extra.startswith('🔗'):
+                        colloc = extra.lstrip('🔗 ').strip()[:120]
+                    elif extra.startswith('💡'):
+                        mnem = extra.lstrip('💡 ').strip()[:140]
+                    elif not colloc:
+                        colloc = extra[:120]
+            else:
+                meaning = _strip_anki_html(cols[1])[:120]
+                if len(cols) >= 3 and not cols[2].strip().startswith('tai-'):
+                    colloc = _strip_anki_html(cols[2])[:120]
+                if len(cols) >= 4:
+                    mnem = _strip_anki_html(cols[3])[:140]
+            if row_idx == 0 and word.lower() in {"word", "so'z", "so‘z", "front", "слово"}:
+                continue
+            if not word or not meaning:
+                continue
+            existing = next(
+                (it for it in bank if it.get('word', '').lower() == word.lower() and it.get('lang', lang) == lang),
+                None,
+            )
+            bank = [it for it in bank if not (it.get('word', '').lower() == word.lower() and it.get('lang', lang) == lang)]
+            bank.insert(0, {
+                'word': word,
+                'meaning': meaning,
+                'collocation': colloc,
+                'mnemonic': mnem,
+                'lang': lang,
+                'mastered': bool(existing.get('mastered', False)) if existing else False,
+                'review_count': int(existing.get('review_count', 0) or 0) if existing else 0,
+                'interval_days': int(existing.get('interval_days', 0) or 0) if existing else 0,
+                'ease': float(existing.get('ease', 2.5) or 2.5) if existing else 2.5,
+                'next_review': str(existing.get('next_review', '') or '') if existing else '',
+                'last_rating': str(existing.get('last_rating', '') or '') if existing else '',
+            })
+            imported += 1
+        if imported:
+            self.state['vocab_bank'] = bank[:MAX_VOCAB_BANK]
+            save_state(self.state)
+            self.record_study_session(xp=min(25, imported * 5))
+            self.refresh_ui()
+        return imported
+
     def record_study_session(self, xp: int = 10) -> dict:
         """Record today's study session for streak and daily XP goal tracking."""
         today = date.today().isoformat()
@@ -1944,18 +2027,175 @@ class TutorController:
                 self.record_study_session(xp=5)
             note = q.get('note', '')
             if hasattr(self.win, '_quiz_note_lbl') and note:
-                prefix = '✅ Xato tuzatildi va o‘zlashtirildi! ' if is_ok else '❌ Yana takrorlang: '
+                prefix = t('✅ Xato tuzatildi va o‘zlashtirildi! ') if is_ok else t('❌ Yana takrorlang: ')
                 self.win._quiz_note_lbl.setText(prefix + note)
                 self.win._quiz_note_lbl.show()
             return is_ok
 
-        topic_title = f"TAI · Xatolar Ustida Qayta Sinov · {lang_name} ({level})"
+        topic_title = t("TAI · Xatolar Ustida Qayta Sinov · {lang_name} ({level})").format(
+            lang_name=lang_name, level=level
+        )
         if hasattr(self.win, '_show_quiz'):
             self.win._show_quiz(topic_title, questions, grader=_grader)
             if hasattr(self.win, '_log'):
-                self.win._log.append_log(f"SYS: 🎯 '{topic_title}' boshlandi ({len(questions)} ta xato).")
+                self.win._log.append_log(
+                    t("SYS: 🎯 '{title}' boshlandi ({n} ta xato).").format(title=topic_title, n=len(questions))
+                )
             return True
         return False
+
+    def export_study_backup(self) -> dict:
+        """Package tutor state, XP streaks, and voice profile into a portable JSON-serializable dict."""
+        import copy as _copy
+        streak_raw = workspace_store.read('tutor-streak.json', {})
+        voice_raw = workspace_store.read('voice-style.json', {})
+        return {
+            'version': 1,
+            'app': 'TAI',
+            'exported_at': datetime.now(timezone.utc).isoformat(),
+            'tutor_state': _copy.deepcopy(self.state),
+            'streak_stats': _copy.deepcopy(streak_raw) if isinstance(streak_raw, dict) else {},
+            'voice_style': _copy.deepcopy(voice_raw) if isinstance(voice_raw, dict) else {},
+        }
+
+    def import_study_backup(self, payload: dict) -> dict[str, int]:
+        """Safely merge a study backup payload into local tutor state and streaks."""
+        if not isinstance(payload, dict):
+            raise ValueError('Backup payload must be a JSON object')
+        incoming_state = payload.get('tutor_state')
+        if incoming_state is None and 'vocab_bank' in payload:
+            incoming_state = payload
+        incoming_streak = payload.get('streak_stats')
+        if not isinstance(incoming_state, dict) and not isinstance(incoming_streak, dict):
+            raise ValueError('Invalid backup structure')
+
+        vocab_merged = 0
+        mistakes_added = 0
+        languages_merged = 0
+
+        if isinstance(incoming_state, dict):
+            for key, valid_pool in (
+                ('target_language', set(LANGUAGE_MAP)),
+                ('teacher_role', set(ROLE_MAP)),
+                ('active_skill', set(SKILL_MAP)),
+            ):
+                if not self.state.get(key) and incoming_state.get(key) in valid_pool:
+                    self.state[key] = incoming_state[key]
+
+            bank = list(self.state.get('vocab_bank') or [])
+            index: dict[tuple[str, str], int] = {
+                (str(it.get('word', '')).strip().lower(), str(it.get('lang', 'en'))): i
+                for i, it in enumerate(bank)
+                if isinstance(it, dict) and it.get('word')
+            }
+            new_entries = []
+            for item in (incoming_state.get('vocab_bank') or []):
+                if not isinstance(item, dict):
+                    continue
+                word = str(item.get('word', '')).strip()[:80]
+                meaning = str(item.get('meaning', '')).strip()[:120]
+                if not word or not meaning:
+                    continue
+                lang = str(item.get('lang') or self.state.get('target_language', 'en'))
+                key = (word.lower(), lang)
+                if key in index:
+                    cur = bank[index[key]]
+                    cur['mastered'] = bool(cur.get('mastered')) or bool(item.get('mastered'))
+                    cur['review_count'] = max(int(cur.get('review_count', 0) or 0), int(item.get('review_count', 0) or 0))
+                    cur['interval_days'] = max(int(cur.get('interval_days', 0) or 0), int(item.get('interval_days', 0) or 0))
+                    if not cur.get('collocation') and item.get('collocation'):
+                        cur['collocation'] = str(item.get('collocation'))[:120]
+                    if not cur.get('mnemonic') and item.get('mnemonic'):
+                        cur['mnemonic'] = str(item.get('mnemonic'))[:140]
+                    vocab_merged += 1
+                else:
+                    new_entries.append({
+                        'word': word,
+                        'meaning': meaning,
+                        'collocation': str(item.get('collocation', '') or '').strip()[:120],
+                        'mnemonic': str(item.get('mnemonic', '') or '').strip()[:140],
+                        'lang': lang,
+                        'mastered': bool(item.get('mastered', False)),
+                        'review_count': int(item.get('review_count', 0) or 0),
+                        'interval_days': int(item.get('interval_days', 0) or 0),
+                        'ease': float(item.get('ease', 2.5) or 2.5),
+                        'next_review': str(item.get('next_review', '') or ''),
+                        'last_rating': str(item.get('last_rating', '') or ''),
+                    })
+                    vocab_merged += 1
+            if new_entries or vocab_merged:
+                self.state['vocab_bank'] = (new_entries + bank)[:MAX_VOCAB_BANK]
+
+            cur_mistakes = list(self.state.get('mistake_log') or [])
+            seen_m = {
+                (str(m.get('question', '')).strip(), str(m.get('lang', 'en')))
+                for m in cur_mistakes if isinstance(m, dict)
+            }
+            add_m = []
+            for m in (incoming_state.get('mistake_log') or []):
+                if not isinstance(m, dict):
+                    continue
+                q_txt = str(m.get('question', '')).strip()[:160]
+                m_lang = str(m.get('lang') or self.state.get('target_language', 'en'))
+                if not q_txt or (q_txt, m_lang) in seen_m:
+                    continue
+                seen_m.add((q_txt, m_lang))
+                add_m.append({
+                    'question': q_txt,
+                    'chosen': str(m.get('chosen', '') or '')[:100],
+                    'correct': str(m.get('correct', '') or '')[:100],
+                    'lang': m_lang,
+                    'date': str(m.get('date') or date.today().isoformat()),
+                })
+                mistakes_added += 1
+            if add_m:
+                self.state['mistake_log'] = (add_m + cur_mistakes)[:MAX_MISTAKE_LOG]
+            save_state(self.state)
+
+        if isinstance(incoming_streak, dict):
+            cur_streak = workspace_store.read('tutor-streak.json', {})
+            if not isinstance(cur_streak, dict):
+                cur_streak = {}
+            today_iso = date.today().isoformat()
+            for lang, in_row in incoming_streak.items():
+                if not isinstance(in_row, dict):
+                    continue
+                ex_row = dict(cur_streak.get(lang) or {})
+                sessions = sorted(set(list(ex_row.get('sessions') or []) + list(in_row.get('sessions') or [])))[-365:]
+                ex_row['sessions'] = sessions
+                ex_row['streak'] = max(int(ex_row.get('streak', 0) or 0), int(in_row.get('streak', 0) or 0))
+                ex_row['total_days'] = max(int(ex_row.get('total_days', 0) or 0), int(in_row.get('total_days', 0) or 0), len(sessions))
+                ex_row['total_xp'] = max(int(ex_row.get('total_xp', 0) or 0), int(in_row.get('total_xp', 0) or 0))
+                if in_row.get('daily_goal'):
+                    ex_row['daily_goal'] = max(20, min(500, int(ex_row.get('daily_goal', 50) or 50)))
+                ex_xp_by_day = dict(ex_row.get('xp_by_day') or {})
+                in_xp_by_day = dict(in_row.get('xp_by_day') or {})
+                for d_key, val in in_xp_by_day.items():
+                    ex_xp_by_day[d_key] = max(int(ex_xp_by_day.get(d_key, 0) or 0), int(val or 0))
+                if ex_xp_by_day:
+                    ex_row['xp_by_day'] = ex_xp_by_day
+                if in_row.get('daily_xp_date') == today_iso or ex_row.get('daily_xp_date') == today_iso:
+                    ex_row['daily_xp_date'] = today_iso
+                    ex_row['daily_xp'] = max(int(ex_row.get('daily_xp', 0) or 0), int(in_row.get('daily_xp', 0) or 0))
+                ex_row['last_date'] = max(str(ex_row.get('last_date', '') or ''), str(in_row.get('last_date', '') or ''))
+                cur_streak[lang] = ex_row
+                languages_merged += 1
+            workspace_store.write('tutor-streak.json', cur_streak)
+
+        incoming_voice = payload.get('voice_style')
+        if isinstance(incoming_voice, dict) and incoming_voice:
+            try:
+                from core.voice_style import save_voice_style
+                save_voice_style(incoming_voice)
+            except (ImportError, OSError, ValueError):
+                pass
+
+        self.refresh_ui()
+        return {
+            'vocab_merged': vocab_merged,
+            'mistakes_added': mistakes_added,
+            'languages_merged': languages_merged,
+        }
 
     def open_mistake_bank(self, parent=None):
         dialog = MistakeBankDialog(self, parent=parent)
@@ -2558,10 +2798,25 @@ class AcademyHubDialog(QDialog):
         sc_lay = QVBoxLayout(stats_card)
         sc_lay.setContentsMargins(14, 10, 14, 10)
         sc_lay.setSpacing(6)
+        sc_head = QHBoxLayout()
         sc_title = QLabel(t("📊 7 O‘quv Chat Bo‘yicha Faollik ({lang_name} · {level})").format(lang_name=lang_name, level=level))
         sc_title.setFont(font(10, True))
         sc_title.setStyleSheet(f'color:{c.PRI};border:none;background:transparent;')
-        sc_lay.addWidget(sc_title)
+        sc_head.addWidget(sc_title)
+        sc_head.addStretch()
+        backup_btn = QPushButton(t("💾 Zaxira"))
+        backup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        backup_btn.setToolTip(t("Barcha so‘zlar, streak va ovoz sozlamalarini JSON faylga saqlash"))
+        backup_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 9px;font-size:11px;}')
+        backup_btn.clicked.connect(lambda: self._export_backup(controller))
+        restore_btn = QPushButton(t("♻️ Tiklash"))
+        restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        restore_btn.setToolTip(t("Zaxira JSON fayldan lug‘at va progressni xavfsiz birlashtirib tiklash"))
+        restore_btn.setStyleSheet(button_style() + 'QPushButton {padding:3px 9px;font-size:11px;}')
+        restore_btn.clicked.connect(lambda: self._import_backup(controller))
+        sc_head.addWidget(backup_btn)
+        sc_head.addWidget(restore_btn)
+        sc_lay.addLayout(sc_head)
 
         counts = controller.skill_message_counts()
         grid = QGridLayout()
@@ -2768,6 +3023,12 @@ class AcademyHubDialog(QDialog):
         csv_btn.setToolTip(t("Shaxsiy lug'atni CSV yoki Anki kartalari sifatida saqlash"))
         csv_btn.clicked.connect(lambda: self._export_csv(controller))
 
+        import_btn = QPushButton(t("📤 Import"))
+        import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        import_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
+        import_btn.setToolTip(t("CSV yoki Anki (.tsv) fayldan so‘zlarni import qilish"))
+        import_btn.clicked.connect(lambda: self._import_vocab(controller))
+
         report_btn = QPushButton(t("📊 Hisobot"))
         report_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         report_btn.setStyleSheet(button_style() + 'QPushButton {padding:6px 8px;}')
@@ -2785,6 +3046,7 @@ class AcademyHubDialog(QDialog):
         footer.addWidget(mistakes_btn)
         footer.addWidget(diag_btn)
         footer.addWidget(csv_btn)
+        footer.addWidget(import_btn)
         footer.addWidget(report_btn)
         footer.addStretch()
         footer.addWidget(close_btn)
@@ -2856,6 +3118,13 @@ class AcademyHubDialog(QDialog):
             )
         self.accept()
 
+    def _edit_word(self, row: dict):
+        self.word_in.setText(row.get('word', ''))
+        self.meaning_in.setText(row.get('meaning', ''))
+        self.colloc_in.setText(row.get('collocation', ''))
+        self.mnem_in.setText(row.get('mnemonic', ''))
+        self.meaning_in.setFocus()
+
     def _delete_word(self, word: str):
         if self.controller.delete_vocab_entry(word):
             self._render_vocab_list()
@@ -2891,7 +3160,7 @@ class AcademyHubDialog(QDialog):
                 or query in v.get('mnemonic', '').lower()
             ]
         if not items:
-            msg = "Mos keladigan so‘z topilmadi." if (query or filter_mode != 'all') else (
+            msg = t("Mos keladigan so‘z topilmadi.") if (query or filter_mode != 'all') else t(
                 "Hozircha bu tilda saqlangan so‘zlar yo‘q. Yuqoridagi '⚡ Professor C1 So‘zlar Paketini Yuklash' "
                 "tugmasini bosing yoki o‘z so‘zingizni qo‘shing!"
             )
@@ -2914,9 +3183,9 @@ class AcademyHubDialog(QDialog):
             head.setStyleSheet(f'color:{c.WHITE};border:none;')
             sub_parts = []
             if row.get('collocation'):
-                sub_parts.append(f"🔗 Kollokatsiya: {row['collocation']}")
+                sub_parts.append(f"🔗 {t('Kollokatsiya')}: {row['collocation']}")
             if row.get('mnemonic'):
-                sub_parts.append(f"💡 Mnemonika: {row['mnemonic']}")
+                sub_parts.append(f"💡 {t('Mnemonika')}: {row['mnemonic']}")
             sub = QLabel("   |   ".join(sub_parts) if sub_parts else "")
             sub.setFont(font(8))
             sub.setStyleSheet(f'color:{c.PRI};border:none;')
@@ -2926,8 +3195,8 @@ class AcademyHubDialog(QDialog):
             lay.addLayout(info, 1)
 
             is_mastered = bool(row.get('mastered'))
-            toggle_btn = QPushButton("🌟 Yodlangan" if is_mastered else "⏳ Takrorlash")
-            toggle_btn.setToolTip("Yodlangan / Takrorlash holatini almashtirish")
+            toggle_btn = QPushButton(t("🌟 Yodlangan") if is_mastered else t("⏳ Takrorlash"))
+            toggle_btn.setToolTip(t("Yodlangan / Takrorlash holatini almashtirish"))
             toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             toggle_btn.setStyleSheet(
                 button_style() + (
@@ -2940,27 +3209,34 @@ class AcademyHubDialog(QDialog):
             lay.addWidget(toggle_btn)
 
             speak_btn = QPushButton("🔊")
-            speak_btn.setToolTip("Tabiiy tezlikda talaffuzni eshitish")
+            speak_btn.setToolTip(t("Tabiiy tezlikda talaffuzni eshitish"))
             speak_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             speak_btn.setStyleSheet(button_style() + f'QPushButton {{padding:4px 8px;font-size:12px;color:{c.PRI};}}')
             speak_btn.clicked.connect(lambda _=False, w=row['word']: self.controller.speak_word(w))
             lay.addWidget(speak_btn)
 
             slow_btn = QPushButton("🐢")
-            slow_btn.setToolTip("Sekin va bo‘g‘inlab talaffuzni eshitish (0.70×)")
+            slow_btn.setToolTip(t("Sekin va bo‘g‘inlab talaffuzni eshitish (0.70×)"))
             slow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             slow_btn.setStyleSheet(button_style() + f'QPushButton {{padding:4px 7px;font-size:11px;color:{c.TEXT_MED};}}')
             slow_btn.clicked.connect(lambda _=False, w=row['word']: self.controller.speak_word(w, slow=True))
             lay.addWidget(slow_btn)
 
-            ask_btn = QPushButton("Professor Tahlili →")
+            ask_btn = QPushButton(t("Professor Tahlili →"))
             ask_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             ask_btn.setStyleSheet(button_style() + 'QPushButton {padding:4px 8px;font-size:11px;}')
             ask_btn.clicked.connect(lambda _=False, w=row['word']: self._practice_word_in_chat(w))
             lay.addWidget(ask_btn)
 
+            edit_btn = QPushButton("✏️")
+            edit_btn.setToolTip(t("So‘zni tahrirlash uchun formaga yuklash"))
+            edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit_btn.setStyleSheet(button_style() + f'QPushButton {{padding:4px 7px;font-size:11px;color:{c.TEXT_MED};}}')
+            edit_btn.clicked.connect(lambda _=False, item=dict(row): self._edit_word(item))
+            lay.addWidget(edit_btn)
+
             del_btn = QPushButton("✕")
-            del_btn.setToolTip("Lug‘atdan o‘chirish")
+            del_btn.setToolTip(t("Lug‘atdan o‘chirish"))
             del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             del_btn.setStyleSheet(button_style() + f'QPushButton {{padding:4px 8px;font-size:11px;color:{c.TEXT_DIM};}} QPushButton:hover {{color:#ff5555;}}')
             del_btn.clicked.connect(lambda _=False, w=row['word']: self._delete_word(w))
@@ -2969,14 +3245,44 @@ class AcademyHubDialog(QDialog):
             self.list_layout.addWidget(card)
         self.list_layout.addStretch()
 
+    def _import_vocab(self, controller: 'TutorController'):
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        lang_name = language_display_name(controller.state)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            t("Lug‘atni import qilish — {lang_name}").format(lang_name=lang_name),
+            "",
+            "CSV / Anki TSV (*.csv *.tsv *.txt)",
+        )
+        if not path:
+            return
+        try:
+            from pathlib import Path
+            raw = Path(path).read_text(encoding='utf-8-sig')
+            count = controller.import_vocab_text(raw)
+            self._render_vocab_list()
+            self._refresh_mastery_label()
+            if count > 0:
+                QMessageBox.information(
+                    self, t("Import yakunlandi"),
+                    t("{count} ta so‘z lug‘atingizga qo‘shildi.").format(count=count),
+                )
+            else:
+                QMessageBox.information(
+                    self, t("Import yakunlandi"),
+                    t("Mos so‘zlar topilmadi. Faylda Word,Meaning ustunlari borligini tekshiring."),
+                )
+        except OSError as e:
+            QMessageBox.warning(self, t("Xato"), t("Faylni o‘qishda xato: {err}").format(err=e))
+
     def _export_csv(self, controller: 'TutorController'):
         from PyQt6.QtWidgets import QFileDialog
         lang_name = language_display_name(controller.state)
         lang_code = controller.state.get('target_language', 'en')
         path, selected_filter = QFileDialog.getSaveFileName(
-            self, f"Lug'atni eksport qilish — {lang_name}",
+            self, t("Lug'atni eksport qilish — {lang_name}").format(lang_name=lang_name),
             f"tai_vocab_{lang_code}.csv",
-            "CSV fayl (*.csv);;Anki Flashcards TSV (*.tsv *.txt)",
+            "CSV (*.csv);;Anki Flashcards TSV (*.tsv *.txt)",
         )
         if not path:
             return
@@ -2988,28 +3294,82 @@ class AcademyHubDialog(QDialog):
                 text_content = controller.export_vocab_csv()
             Path(path).write_text(text_content, encoding='utf-8-sig')
             from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.information(self, "Eksport muvaffaqiyatli", f"Lug'at saqlandi:\n{path}")
+            saved_lbl = t("Lug'at saqlandi")
+            QMessageBox.information(self, t("Eksport muvaffaqiyatli"), f"{saved_lbl}:\n{path}")
         except OSError as e:
             from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Xato", f"Saqlashda xato: {e}")
+            QMessageBox.warning(self, t("Xato"), f"{t('Saqlashda xato')}: {e}")
+
+    def _export_backup(self, controller: 'TutorController'):
+        import json as _json
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        lang_code = controller.state.get('target_language', 'en')
+        path, _ = QFileDialog.getSaveFileName(
+            self, t("O‘quv profili zaxirasini saqlash"),
+            f"tai_backup_{lang_code}.json",
+            "JSON (*.json)",
+        )
+        if not path:
+            return
+        try:
+            from pathlib import Path
+            payload = controller.export_study_backup()
+            Path(path).write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+            QMessageBox.information(
+                self, t("Zaxira saqlandi"),
+                t("O‘quv profili muvaffaqiyatli zaxiralandi:\n{path}").format(path=path),
+            )
+        except OSError as e:
+            QMessageBox.warning(self, t("Xato"), f"{t('Saqlashda xato')}: {e}")
+
+    def _import_backup(self, controller: 'TutorController'):
+        import json as _json
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        path, _ = QFileDialog.getOpenFileName(
+            self, t("Zaxira fayldan profilni tiklash"),
+            "",
+            "JSON (*.json)",
+        )
+        if not path:
+            return
+        try:
+            from pathlib import Path
+            payload = _json.loads(Path(path).read_text(encoding='utf-8-sig'))
+            summary = controller.import_study_backup(payload)
+            self._render_vocab_list()
+            self._refresh_mastery_label()
+            stats = controller.get_streak_stats()
+            self.xp_lbl.setText(
+                t("⚡ Kunlik maqsad: {daily_xp} / {daily_goal} XP").format(
+                    daily_xp=stats.get('daily_xp', 0), daily_goal=stats.get('daily_goal', 50)
+                )
+            )
+            QMessageBox.information(
+                self, t("Tiklash yakunlandi"),
+                t("Zaxiradan tiklandi: {vocab} ta so‘z birlashtirildi, {mistakes} ta xato qo‘shildi.").format(
+                    vocab=summary['vocab_merged'], mistakes=summary['mistakes_added']
+                ),
+            )
+        except (OSError, ValueError, _json.JSONDecodeError) as e:
+            QMessageBox.warning(self, t("Xato"), f"{t('Zaxira fayli yaroqsiz yoki shikastlangan.')}\n{e}")
 
     def _export_study_report(self, controller: 'TutorController'):
         from PyQt6.QtWidgets import QFileDialog, QMessageBox
         lang_name = language_display_name(controller.state)
         lang_code = controller.state.get('target_language', 'en')
         path, _ = QFileDialog.getSaveFileName(
-            self, f"O‘quv hisobotini saqlash — {lang_name}",
+            self, t("O‘quv hisobotini saqlash — {lang_name}").format(lang_name=lang_name),
             f"tai_hisobot_{lang_code}.md",
-            "Markdown fayl (*.md);;Matn fayl (*.txt)",
+            "Markdown (*.md);;Text (*.txt)",
         )
         if not path:
             return
         try:
             from pathlib import Path
             Path(path).write_text(controller.export_study_report_markdown(), encoding='utf-8')
-            QMessageBox.information(self, "Hisobot saqlandi", f"Shaxsiy o‘quv hisoboti saqlandi:\n{path}")
+            QMessageBox.information(self, t("Hisobot saqlandi"), f"{t('Shaxsiy o‘quv hisoboti saqlandi')}:\n{path}")
         except OSError as e:
-            QMessageBox.warning(self, "Xato", f"Saqlashda xato: {e}")
+            QMessageBox.warning(self, t("Xato"), f"{t('Saqlashda xato')}: {e}")
 
 
 class ExamSimulationDialog(QDialog):
@@ -3488,6 +3848,14 @@ class MistakeBankDialog(QDialog):
             date_lbl.setStyleSheet(f'color:{c.TEXT_DIM};border:none;background:transparent;')
             row.addWidget(date_lbl)
             row.addStretch()
+
+            if m.get('correct'):
+                say_btn = QPushButton("🔊")
+                say_btn.setToolTip(t("To‘g‘ri javobni eshitish"))
+                say_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                say_btn.setStyleSheet(button_style() + f'QPushButton {{padding:3px 8px;font-size:11px;color:{c.PRI};}}')
+                say_btn.clicked.connect(lambda _=False, txt=str(m.get('correct', '')): self.controller.speak_word(txt))
+                row.addWidget(say_btn)
 
             drill_btn = QPushButton(t("⚡ Chatda tahlil"))
             drill_btn.setCursor(Qt.CursorShape.PointingHandCursor)

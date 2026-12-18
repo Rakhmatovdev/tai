@@ -3,7 +3,7 @@ from datetime import datetime
 import html as _html
 from pathlib import Path
 from PyQt6.QtWidgets import QDialog,QVBoxLayout,QGridLayout,QLabel,QPushButton,QFileDialog
-from brave_i18n import translate as t
+from brave_i18n import language as _i18n_lang, translate as t
 
 def markdown(messages, assistant_name='Brave'):
     title = assistant_name or 'Brave'
@@ -27,8 +27,8 @@ def export_html(messages, assistant_name='TAI'):
             f'<div class="body">{safe_body}</div></article>'
         )
     return (
-        '<!doctype html><html lang="uz"><head><meta charset="utf-8">'
-        f'<title>{title} — Suhbat</title>'
+        f'<!doctype html><html lang="{_html.escape(_i18n_lang() or "uz")}"><head><meta charset="utf-8">'
+        f'<title>{title} — {_html.escape(t("Suhbat"))}</title>'
         '<style>body{font-family:"Segoe UI",system-ui,sans-serif;max-width:820px;margin:28px auto;padding:0 18px;'
         'background:#f7f5f2;color:#1f232b;line-height:1.55;}h1{font-size:22px;margin-bottom:18px;}'
         '.msg{background:#fff;border:1px solid #ddd8d0;border-radius:12px;padding:14px 16px;margin-bottom:12px;}'
@@ -41,7 +41,7 @@ def export_html(messages, assistant_name='TAI'):
 def export_chat(win):
     messages=win._features.store.messages(win._features.chat_id)
     if not messages:
-        win._log.append_log('SYS: Eksport qilish uchun suhbat hali yo‘q.')
+        win._log.append_log(t('SYS: Eksport qilish uchun suhbat hali yo‘q.'))
         return
     asst = getattr(win, '_assistant_name', 'Brave') or 'Brave'
     path, selected_filter = QFileDialog.getSaveFileName(
@@ -59,9 +59,9 @@ def export_chat(win):
     try:
         payload = export_html(messages, asst) if is_html else markdown(messages, asst)
         temporary.write_text(payload,encoding='utf-8');temporary.replace(target)
-        win._log.append_log('SYS: Suhbat faylga saqlandi.')
+        win._log.append_log(t('SYS: Suhbat faylga saqlandi.'))
     except OSError:
-        win._log.append_log('ERR: Faylni saqlab bo‘lmadi. Boshqa joy tanlang.')
+        win._log.append_log(t('ERR: Faylni saqlab bo‘lmadi. Boshqa joy tanlang.'))
     finally:
         if temporary.exists():temporary.unlink()
 
