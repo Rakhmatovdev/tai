@@ -1348,6 +1348,8 @@ COPY.update({
     'Tiklash yakunlandi': ('Restore Complete', 'Восстановление завершено'),
     'Zaxiradan tiklandi: {vocab} ta so‘z birlashtirildi, {mistakes} ta xato qo‘shildi.': ('Restored from backup: {vocab} word(s) merged, {mistakes} mistake(s) added.', 'Восстановлено из бэкапа: объединено слов — {vocab}, добавлено ошибок — {mistakes}.'),
     'Zaxira fayli yaroqsiz yoki shikastlangan.': ('Backup file is invalid or corrupted.', 'Файл бэкапа недействителен или повреждён.'),
+    '⏳ Navbat: {due}  ·  📆 7 kun: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Fokus: {skill}': ('⏳ Due: {due}  ·  📆 7d: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Focus: {skill}', '⏳ Повтор: {due}  ·  📆 7 дн.: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Фокус: {skill}'),
+    'So‘nggi 7 kun o‘rtacha: {avg} XP/kun · Xatolar banki: {mistakes}': ('7-day average: {avg} XP/day · Mistake bank: {mistakes}', 'Среднее за 7 дней: {avg} XP/день · Банк ошибок: {mistakes}'),
 })
 _REVERSE = {value: key for key, values in COPY.items() for value in (key, *values)}
 

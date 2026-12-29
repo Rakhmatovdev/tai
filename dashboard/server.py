@@ -11,12 +11,18 @@ Install deps:  pip install fastapi "uvicorn[standard]" cryptography
 import asyncio
 import base64
 import hashlib
+import hmac
+import json
 import re
 import secrets
 import socket
 import string
 import time
 from pathlib import Path
+
+_AUTH_WINDOW_S = 60.0
+_AUTH_MAX_ATTEMPTS = 8
+_MAX_COMMAND_CHARS = 8000
 
 _DEPS_OK = False
 try:
@@ -474,6 +480,7 @@ class DashboardServer:
         self._connect_callback            = None
         self._pending_keys: dict[str, float] = {}
         self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
+        self._auth_failures: dict[str, list[float]] = {}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
         self._uploads_dir                 = UPLOADS_DIR
         self._login_html                  = _read("login.html")
@@ -488,6 +495,60 @@ class DashboardServer:
         key = ''.join(secrets.choice(_KEY_CHARS) for _ in range(6))
         self._pending_keys[key] = now + expiry_secs
         return key
+
+    @staticmethod
+    def _client_ip(req: "Request") -> str:
+        client = getattr(req, "client", None)
+        return str(getattr(client, "host", None) or "local")
+
+    def _is_rate_limited(self, client_ip: str) -> bool:
+        cutoff = time.monotonic() - _AUTH_WINDOW_S
+        recent = [ts for ts in self._auth_failures.get(client_ip, ()) if ts > cutoff]
+        if recent:
+            self._auth_failures[client_ip] = recent
+        else:
+            self._auth_failures.pop(client_ip, None)
+        return len(recent) >= _AUTH_MAX_ATTEMPTS
+
+    def _record_auth_failure(self, client_ip: str) -> None:
+        cutoff = time.monotonic() - _AUTH_WINDOW_S
+        recent = [ts for ts in self._auth_failures.get(client_ip, ()) if ts > cutoff]
+        recent.append(time.monotonic())
+        self._auth_failures[client_ip] = recent
+
+    def _clear_auth_failures(self, client_ip: str) -> None:
+        self._auth_failures.pop(client_ip, None)
+
+    def _pop_valid_pending_key(self, candidate: str) -> str | None:
+        now = time.time()
+        self._pending_keys = {k: v for k, v in self._pending_keys.items() if v > now}
+        if not candidate:
+            return None
+        matched = None
+        for existing in list(self._pending_keys):
+            if hmac.compare_digest(existing, candidate):
+                matched = existing
+        if matched is not None:
+            del self._pending_keys[matched]
+        return matched
+
+    def _has_token(self, token: str) -> bool:
+        if not token:
+            return False
+        matched = False
+        for existing in list(self._tokens):
+            if hmac.compare_digest(existing, token):
+                matched = True
+        return matched
+
+    def _match_device_session(self, dev_tok: str) -> str | None:
+        if not dev_tok:
+            return None
+        matched_key = None
+        for existing, meta in list(self._device_sessions.items()):
+            if hmac.compare_digest(existing, dev_tok):
+                matched_key = meta.get("session_key")
+        return matched_key
 
     @staticmethod
     def _ssl_enabled() -> bool:
@@ -545,9 +606,20 @@ class DashboardServer:
     def _build_app(self) -> "FastAPI":
         app = FastAPI(docs_url=None, redoc_url=None)
 
+        @app.middleware("http")
+        async def _security_headers(req: Request, call_next):
+            response = await call_next(req)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Referrer-Policy", "no-referrer")
+            p = req.url.path
+            if p.startswith("/api/") or p.startswith("/uploads/") or p in ("/login", "/auto-login"):
+                response.headers.setdefault("Cache-Control", "no-store")
+            return response
+
         def _auth(req: Request) -> bool:
             tok = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
-            return bool(tok) and tok in self._tokens
+            return self._has_token(tok)
 
         # serve CryptoJS from local cache, fallback to CDN redirect
         @app.get("/static/crypto.js")
@@ -574,15 +646,27 @@ class DashboardServer:
 
         @app.post("/login")
         async def login(req: Request):
-            body    = await req.json()
+            client_ip = self._client_ip(req)
+            if self._is_rate_limited(client_ip):
+                return JSONResponse(
+                    {"ok": False, "error": "Too many failed attempts. Try again later."},
+                    status_code=429,
+                    headers={"Retry-After": str(int(_AUTH_WINDOW_S))},
+                )
+            try:
+                body = await req.json()
+            except (ValueError, UnicodeDecodeError):
+                return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
             entered = str(body.get("pin", "")).strip().upper()
-            now     = time.time()
-            if entered in self._pending_keys and self._pending_keys[entered] > now:
-                del self._pending_keys[entered]          # one-time use
+            matched_key = self._pop_valid_pending_key(entered)
+            if matched_key is not None:
+                self._clear_auth_failures(client_ip)
                 tok = secrets.token_urlsafe(32)
                 self._tokens.add(tok)
-                self._token_keys[tok] = entered
-                self._aes_key(entered)                   # pre-derive & cache
+                self._token_keys[tok] = matched_key
+                self._aes_key(matched_key)                   # pre-derive & cache
                 if self._connect_callback:
                     self._connect_callback()
                 asyncio.create_task(self.broadcast(
@@ -590,14 +674,23 @@ class DashboardServer:
                 ))
                 # Bearer token in response body — no cookies needed (works on any browser/HTTP)
                 return JSONResponse({"ok": True, "token": tok})
+            self._record_auth_failure(client_ip)
             return JSONResponse({"ok": False, "error": "Invalid or expired key"},
                                 status_code=401)
 
         @app.get("/auto-login")
-        async def auto_login(key: str = ""):
+        async def auto_login(req: Request, key: str = ""):
             """QR code target — validates one-time key, creates session, redirects phone."""
-            now = time.time()
-            if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
+            client_ip = self._client_ip(req)
+            if self._is_rate_limited(client_ip):
+                return JSONResponse(
+                    {"ok": False, "error": "Too many failed attempts. Try again later."},
+                    status_code=429,
+                    headers={"Retry-After": str(int(_AUTH_WINDOW_S))},
+                )
+            matched_key = self._pop_valid_pending_key(key.strip().upper())
+            if matched_key is None:
+                self._record_auth_failure(client_ip)
                 return HTMLResponse("""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
 <style>
@@ -607,15 +700,15 @@ class DashboardServer:
 </style></head>
 <body><div><h2>Link Expired</h2>
 <p>Press <strong style="color:#dde3ed">Remote Control</strong> in BRAVE to get a new QR code.</p>
-</div></body></html>""")
+</div></body></html>""", status_code=401)
 
-            del self._pending_keys[key]
+            self._clear_auth_failures(client_ip)
             tok     = secrets.token_urlsafe(32)
             dev_tok = secrets.token_urlsafe(32)
             self._tokens.add(tok)
-            self._token_keys[tok] = key
-            self._aes_key(key)
-            self._device_sessions[dev_tok] = {"session_key": key}
+            self._token_keys[tok] = matched_key
+            self._aes_key(matched_key)
+            self._device_sessions[dev_tok] = {"session_key": matched_key}
 
             if self._connect_callback:
                 self._connect_callback()
@@ -632,9 +725,9 @@ class DashboardServer:
 </style></head>
 <body>
 <script>
-  sessionStorage.setItem('brave_token','{tok}');
-  sessionStorage.setItem('brave_key','{key}');
-  localStorage.setItem('brave_device_token','{dev_tok}');
+  sessionStorage.setItem('brave_token',{json.dumps(tok)});
+  sessionStorage.setItem('brave_key',{json.dumps(matched_key)});
+  localStorage.setItem('brave_device_token',{json.dumps(dev_tok)});
   setTimeout(function(){{location.replace('/')}},400);
 </script>
 <p>Connecting to BRAVE…</p>
@@ -643,14 +736,25 @@ class DashboardServer:
         @app.post("/api/device-login")
         async def device_login_ep(req: Request):
             """Return a fresh auth token for a previously paired device token."""
+            client_ip = self._client_ip(req)
+            if self._is_rate_limited(client_ip):
+                return JSONResponse(
+                    {"ok": False, "error": "Too many failed attempts. Try again later."},
+                    status_code=429,
+                    headers={"Retry-After": str(int(_AUTH_WINDOW_S))},
+                )
             try:
                 body = await req.json()
             except Exception:
-                return JSONResponse({"ok": False}, status_code=400)
-            dev_tok = (body.get("device_token") or "").strip()
-            if not dev_tok or dev_tok not in self._device_sessions:
+                return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+            dev_tok = (body.get("device_token") or "").strip() if isinstance(body.get("device_token"), str) else ""
+            session_key = self._match_device_session(dev_tok)
+            if not session_key:
+                self._record_auth_failure(client_ip)
                 return JSONResponse({"ok": False}, status_code=401)
-            session_key = self._device_sessions[dev_tok]["session_key"]
+            self._clear_auth_failures(client_ip)
             tok = secrets.token_urlsafe(32)
             self._tokens.add(tok)
             self._token_keys[tok] = session_key
@@ -675,15 +779,25 @@ class DashboardServer:
         async def command(req: Request):
             if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
-            body  = await req.json()
+            try:
+                body = await req.json()
+            except (ValueError, UnicodeDecodeError):
+                return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
             token = req.headers.get("authorization", "").removeprefix("Bearer ").strip()
             enc   = body.get("enc", "")
             if enc:
+                if not isinstance(enc, str):
+                    return JSONResponse({"error": "Invalid encrypted payload"}, status_code=400)
                 text = self._decrypt(token, enc)
                 if text is None:
                     return JSONResponse({"error": "Decryption failed"}, status_code=400)
             else:
-                text = (body.get("text") or "").strip()
+                raw_text = body.get("text")
+                text = raw_text.strip() if isinstance(raw_text, str) else ""
+            if len(text) > _MAX_COMMAND_CHARS:
+                return JSONResponse({"error": "Command too long"}, status_code=413)
             if text:
                 await self._command_queue.put(text)
                 if self._wake_callback:
@@ -703,7 +817,7 @@ class DashboardServer:
         @app.websocket("/ws/phone-audio")
         async def phone_audio_ws(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not self._has_token(tok):
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
@@ -761,12 +875,12 @@ class DashboardServer:
                                     status_code=413,
                                 )
                             fout.write(chunk)
-                except Exception as exc:
+                except Exception:
                     try:
                         dest.unlink(missing_ok=True)
                     except Exception:
                         pass
-                    return JSONResponse({"error": str(exc)}, status_code=500)
+                    return JSONResponse({"error": "Failed to store uploaded file"}, status_code=500)
 
                 asyncio.create_task(self.broadcast({
                     "type": "file_received",
@@ -803,7 +917,7 @@ class DashboardServer:
         async def download_file(filename: str, token: str = ""):
             # Auth via query param — browser <a download> can't send custom headers
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not self._has_token(tok):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             if not filename or filename in (".", "..") or any(sep in filename for sep in ("/", "\\", "\x00")):
                 return JSONResponse({"error": "Invalid filename"}, status_code=400)
@@ -817,7 +931,7 @@ class DashboardServer:
         @app.websocket("/ws")
         async def ws_ep(websocket: WebSocket, token: str = ""):
             tok = token.strip()
-            if not tok or tok not in self._tokens:
+            if not self._has_token(tok):
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
@@ -830,10 +944,14 @@ class DashboardServer:
             try:
                 while True:
                     data = await websocket.receive_json()
+                    if not isinstance(data, dict):
+                        continue
                     if data.get("type") == "command":
                         enc = data.get("enc", "")
-                        t   = self._decrypt(tok, enc) if enc else (data.get("text") or "").strip()
-                        if t:
+                        t   = self._decrypt(tok, enc) if isinstance(enc, str) and enc else (
+                            data.get("text").strip() if isinstance(data.get("text"), str) else ""
+                        )
+                        if t and len(t) <= _MAX_COMMAND_CHARS:
                             await self._command_queue.put(t)
                             if self._wake_callback:
                                 self._wake_callback()

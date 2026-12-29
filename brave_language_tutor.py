@@ -1908,11 +1908,18 @@ class TutorController:
         daily_goal = int(lang_stats.get('daily_goal', 50) or 50)
         total_xp = int(lang_stats.get('total_xp', 0) or 0) + add_xp
         daily_xp = (int(lang_stats.get('daily_xp', 0) or 0) if lang_stats.get('xp_date') == today else 0) + add_xp
+        xp_by_day = dict(lang_stats.get('xp_by_day') or {})
+        if add_xp > 0 or today not in xp_by_day:
+            xp_by_day[today] = daily_xp
+            if len(xp_by_day) > 30:
+                for old_day in sorted(xp_by_day)[:-30]:
+                    del xp_by_day[old_day]
         if add_xp > 0 or lang_stats.get('xp_date') != today or 'daily_goal' not in lang_stats:
             lang_stats['total_xp'] = total_xp
             lang_stats['daily_xp'] = daily_xp
             lang_stats['xp_date'] = today
             lang_stats['daily_goal'] = daily_goal
+            lang_stats['xp_by_day'] = xp_by_day
             changed = True
         if changed:
             stats[lang] = lang_stats
@@ -1930,6 +1937,9 @@ class TutorController:
         total_xp = int(raw.get('total_xp', 0) or 0)
         daily_xp = int(raw.get('daily_xp', 0) or 0) if raw.get('xp_date') == today else 0
         daily_goal = int(raw.get('daily_goal', 50) or 50)
+        xp_by_day = dict(raw.get('xp_by_day') or {})
+        if daily_xp and today not in xp_by_day:
+            xp_by_day[today] = daily_xp
         return {
             'streak': int(raw.get('streak', 0) or 0),
             'total_days': int(raw.get('total_days', 0) or 0),
@@ -1937,8 +1947,17 @@ class TutorController:
             'total_xp': total_xp,
             'daily_xp': daily_xp,
             'daily_goal': daily_goal,
+            'xp_by_day': xp_by_day,
             'rank': xp_rank_for(total_xp),
         }
+
+    def study_analytics(self) -> dict:
+        """Compute BI KPIs and 7-day activity sparkline for the active language."""
+        return compute_study_analytics(
+            self.state,
+            self.get_streak_stats(),
+            self.skill_message_counts(),
+        )
 
     def set_daily_xp_goal(self, goal: int) -> int:
         """Set and persist the daily XP goal (20..500) for the active language."""
@@ -2308,6 +2327,69 @@ class TutorController:
                 "Birinchi savoldan boshlang!"
             )
             self.win._input.setFocus()
+
+
+def compute_study_analytics(
+    state: dict | None,
+    streak_stats: dict | None,
+    skill_counts: dict[str, int] | None,
+    today_iso: str | None = None,
+) -> dict:
+    """Compute aligned BI metrics, 7-day rolling XP trend sparkline, and SRS due counts."""
+    st = state if isinstance(state, dict) else {}
+    ss = streak_stats if isinstance(streak_stats, dict) else {}
+    counts = skill_counts if isinstance(skill_counts, dict) else {}
+    lang_code = st.get('target_language', 'en')
+    today_dt = date.fromisoformat(today_iso) if today_iso else date.today()
+    today_str = today_dt.isoformat()
+
+    vocab_items = [v for v in (st.get('vocab_bank') or []) if isinstance(v, dict) and v.get('lang', lang_code) == lang_code]
+    total_vocab = len(vocab_items)
+    mastered = sum(1 for v in vocab_items if v.get('mastered'))
+    due_today = sum(
+        1 for v in vocab_items
+        if (not v.get('mastered')) or (v.get('next_review') and str(v.get('next_review')) <= today_str)
+    )
+    mastery_pct = int(round(mastered / total_vocab * 100)) if total_vocab > 0 else 0
+
+    xp_map = dict(ss.get('xp_by_day') or {})
+    if ss.get('daily_xp') and today_str not in xp_map:
+        xp_map[today_str] = int(ss.get('daily_xp') or 0)
+    last_7: list[tuple[str, int]] = []
+    for offset in range(6, -1, -1):
+        day_str = (today_dt - timedelta(days=offset)).isoformat()
+        last_7.append((day_str, max(0, int(xp_map.get(day_str, 0) or 0))))
+
+    week_xp = sum(val for _, val in last_7)
+    week_active_days = sum(1 for _, val in last_7 if val > 0)
+    avg_daily_xp = round(week_xp / 7.0, 1)
+
+    bars = '▁▂▃▄▅▆▇█'
+    scale_max = max([int(ss.get('daily_goal', 50) or 50), *(val for _, val in last_7), 1])
+    sparkline = ''.join(
+        bars[0] if val == 0 else bars[min(len(bars) - 1, max(1, int(round(val / scale_max * (len(bars) - 1)))))]
+        for _, val in last_7
+    )
+
+    mistakes = [m for m in (st.get('mistake_log') or []) if isinstance(m, dict) and m.get('lang', lang_code) == lang_code]
+    practice_skills = [s for s in SKILLS if s.key != 'general']
+    weakest = min(practice_skills, key=lambda s: int(counts.get(s.key, 0)))
+
+    return {
+        'total_vocab': total_vocab,
+        'mastered': mastered,
+        'mastery_pct': mastery_pct,
+        'due_today': due_today,
+        'week_xp': week_xp,
+        'week_active_days': week_active_days,
+        'avg_daily_xp': avg_daily_xp,
+        'last_7_days': last_7,
+        'sparkline': sparkline,
+        'mistake_count': len(mistakes),
+        'weakest_skill_key': weakest.key,
+        'weakest_skill_title': weakest.short_title,
+        'weakest_skill_count': int(counts.get(weakest.key, 0)),
+    }
 
 
 class GrammarFormulaDialog(QDialog):
@@ -2970,6 +3052,26 @@ class AcademyHubDialog(QDialog):
         xp_row.addWidget(self.xp_bar, 1)
         xp_row.addWidget(self.goal_combo)
         sk_outer.addLayout(xp_row)
+
+        analytics = controller.study_analytics()
+        from brave_ui import mono_font
+        self.analytics_lbl = QLabel(
+            t("⏳ Navbat: {due}  ·  📆 7 kun: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Fokus: {skill}").format(
+                due=analytics['due_today'],
+                days=analytics['week_active_days'],
+                week_xp=analytics['week_xp'],
+                spark=analytics['sparkline'],
+                skill=analytics['weakest_skill_title'],
+            )
+        )
+        self.analytics_lbl.setFont(mono_font(8))
+        self.analytics_lbl.setStyleSheet(f'color:{c.TEXT_MED};border:none;background:transparent;')
+        self.analytics_lbl.setToolTip(
+            t("So‘nggi 7 kun o‘rtacha: {avg} XP/kun · Xatolar banki: {mistakes}").format(
+                avg=analytics['avg_daily_xp'], mistakes=analytics['mistake_count']
+            )
+        )
+        sk_outer.addWidget(self.analytics_lbl)
         root.addWidget(streak_card)
 
         footer = QHBoxLayout()
