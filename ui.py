@@ -53,8 +53,8 @@ except Exception as _e:            # noqa: BLE001 - reported, never fatal
 
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QGraphicsScene, QGraphicsView,
+    QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QGraphicsScene, QGraphicsView, QSystemTrayIcon,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
 
@@ -458,6 +458,8 @@ class HudCanvas(QWidget):
         # so paintEvent blits it in one call instead of thousands of drawPoint()s.
         self._grid_cache: QPixmap | None = None
         self._grid_key = None
+        self._ring_cache_key: tuple[float, float, float] | None = None
+        self._ring_cache: tuple[list[QLineF], list[QLineF]] | None = None
         # Repaint throttle counter (idle frames drop to ~20 Hz — see _step()).
         self._paint_tick = 0
 
@@ -622,7 +624,8 @@ class HudCanvas(QWidget):
         self._core_phase += min(0.10, max(0.0, dt))
 
         if self._avatar is not None and self.hud_style == "face":
-            self._avatar.step(dt, amp, speaking=self.speaking,
+            dt_avatar = min(0.05, max(0.0, dt))
+            self._avatar.step(dt_avatar, amp, speaking=self.speaking,
                               muted=self.muted, state=self.state,
                               v_open=v_open, v_wide=v_wide or 0.0,
                               v_level=v_level, v_seq=v_seq,
@@ -782,17 +785,23 @@ class HudCanvas(QWidget):
             p.drawEllipse(QRectF(cx - rad, cy - rad, rad * 2, rad * 2))
 
         # 5. Long, sparse graduations: 24 majors reaching well in from the rim,
-        #    with shorter minors between them.
-        major, minor = [], []
-        for i in range(72):
-            a = math.radians(i * 5.0)
-            ca, sa = math.cos(a), math.sin(a)
-            if i % 3 == 0:
-                major.append(QLineF(cx + ca * r * 0.885, cy + sa * r * 0.885,
-                                    cx + ca * r * 0.985, cy + sa * r * 0.985))
-            else:
-                minor.append(QLineF(cx + ca * r * 0.945, cy + sa * r * 0.945,
-                                    cx + ca * r * 0.985, cy + sa * r * 0.985))
+        #    with shorter minors between them (cached per quantized radius).
+        ring_key = (round(cx, 1), round(cy, 1), round(r, 1))
+        if self._ring_cache_key != ring_key or self._ring_cache is None:
+            major, minor = [], []
+            for i in range(72):
+                a = math.radians(i * 5.0)
+                ca, sa = math.cos(a), math.sin(a)
+                if i % 3 == 0:
+                    major.append(QLineF(cx + ca * r * 0.885, cy + sa * r * 0.885,
+                                        cx + ca * r * 0.985, cy + sa * r * 0.985))
+                else:
+                    minor.append(QLineF(cx + ca * r * 0.945, cy + sa * r * 0.945,
+                                        cx + ca * r * 0.985, cy + sa * r * 0.985))
+            self._ring_cache_key = ring_key
+            self._ring_cache = (major, minor)
+        else:
+            major, minor = self._ring_cache
         p.setPen(QPen(blend(main, 0.42), 1.3))
         p.drawLines(major)
         p.setPen(QPen(blend(main, 0.18), 1))
@@ -3180,8 +3189,51 @@ class MainWindow(QMainWindow):
         from brave_layout import LayoutState
         self._layout_state = LayoutState(self)
         self._layout_state.restore()
+        self._tray_icon: QSystemTrayIcon | None = None
+        self._init_tray()
         if hasattr(self, '_language_tutor') and 'unittest' not in sys.modules:
             QTimer.singleShot(250, self._language_tutor.maybe_prompt_on_startup)
+
+    def build_tray_icon(self) -> QSystemTrayIcon:
+        """Create a configured desktop system tray icon with localized quick actions."""
+        from brave_brand import logo_icon
+        from brave_i18n import translate as t
+
+        tray = QSystemTrayIcon(logo_icon(), self)
+        tray.setToolTip(getattr(self, '_assistant_name', 'TAI') or 'TAI')
+        menu = QMenu(self)
+        entries = [
+            ('Oynani ko‘rsatish', self._restore_from_tray),
+            ('Tezkor qidiruv', lambda: __import__('brave_commands').open_palette(self)),
+            ('Mikrofon', self._toggle_mute),
+            ('Sozlamalar', lambda: __import__('brave_settings').open_settings(self)),
+            ('Chiqish', self.close),
+        ]
+        for label_key, callback in entries:
+            menu.addAction(t(label_key), callback)
+        menu.aboutToShow.connect(
+            lambda: [act.setText(t(k)) for act, (k, _) in zip(menu.actions(), entries)]
+        )
+        tray.setContextMenu(menu)
+        tray.activated.connect(
+            lambda reason: self._restore_from_tray()
+            if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
+            else None
+        )
+        return tray
+
+    def _restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _init_tray(self) -> None:
+        if os.environ.get('QT_QPA_PLATFORM') == 'offscreen' or 'unittest' in sys.modules:
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self._tray_icon = self.build_tray_icon()
+        self._tray_icon.show()
 
     def switch_tutor_skill(self, skill_key: str) -> bool:
         if hasattr(self, '_language_tutor'):
@@ -3696,6 +3748,11 @@ class MainWindow(QMainWindow):
             self._layout_state.flush(force=True)
         if getattr(self, '_local_chat', None):
             self._local_chat.shutdown()
+        tray = getattr(self, '_tray_icon', None)
+        if tray is not None:
+            tray.hide()
+            tray.deleteLater()
+            self._tray_icon = None
         super().closeEvent(event)
 
     def resizeEvent(self, event):

@@ -1350,6 +1350,9 @@ COPY.update({
     'Zaxira fayli yaroqsiz yoki shikastlangan.': ('Backup file is invalid or corrupted.', 'Файл бэкапа недействителен или повреждён.'),
     '⏳ Navbat: {due}  ·  📆 7 kun: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Fokus: {skill}': ('⏳ Due: {due}  ·  📆 7d: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Focus: {skill}', '⏳ Повтор: {due}  ·  📆 7 дн.: {days}/7 ({week_xp} XP)  ·  📈 {spark}  ·  🎯 Фокус: {skill}'),
     'So‘nggi 7 kun o‘rtacha: {avg} XP/kun · Xatolar banki: {mistakes}': ('7-day average: {avg} XP/day · Mistake bank: {mistakes}', 'Среднее за 7 дней: {avg} XP/день · Банк ошибок: {mistakes}'),
+    'Oynani ko‘rsatish': ('Show Window', 'Показать окно'),
+    'Chiqish': ('Quit', 'Выход'),
+    'Mikrofon': ('Microphone', 'Микрофон'),
 })
 _REVERSE = {value: key for key, values in COPY.items() for value in (key, *values)}
 

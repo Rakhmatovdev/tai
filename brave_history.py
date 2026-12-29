@@ -7,11 +7,16 @@ from pathlib import Path
 
 class HistoryStore:
     def __init__(self, path=':memory:'):
-        if str(path) != ':memory:':
+        is_memory = str(path) == ':memory:'
+        if not is_memory:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
+        self.db = sqlite3.connect(str(path), timeout=10.0)
         self.db.create_function('brave_casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
+        self.db.execute('PRAGMA busy_timeout=10000')
         self.db.execute('PRAGMA foreign_keys=ON')
+        if not is_memory:
+            self.db.execute('PRAGMA journal_mode=WAL')
+            self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS chats (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, updated TEXT NOT NULL);
@@ -169,6 +174,10 @@ class HistoryStore:
             self.db.execute('DELETE FROM chats WHERE id=?',(chat_id,))
 
     def close(self):
+        try:
+            self.db.execute('PRAGMA optimize')
+        except sqlite3.Error:
+            pass
         self.db.close()
 
     def memory(self, chat_id):

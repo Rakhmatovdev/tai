@@ -54,11 +54,33 @@ def main():
     engine.main()
 
 
+_MAX_STARTUP_LOG_BYTES = 256 * 1024
+
+
+def _record_startup_error(log_path: Path, tb_text: str) -> None:
+    """Append a timestamped crash traceback and rotate if the log exceeds 256 KB."""
+    from datetime import datetime, timezone
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if log_path.exists() and log_path.stat().st_size > _MAX_STARTUP_LOG_BYTES:
+        backup = log_path.with_name(f"{log_path.name}.1")
+        try:
+            if backup.exists():
+                backup.unlink()
+            log_path.replace(backup)
+        except OSError:
+            pass
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    entry = f"\n=== {stamp} ===\n{tb_text.rstrip()}\n"
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(entry)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 if __name__=='__main__':
     try:main()
     except Exception:
         import traceback
         root=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'.local/share')))/'Brave'
-        root.mkdir(parents=True,exist_ok=True)
-        (root/'startup-error.log').write_text(traceback.format_exc(),encoding='utf-8')
+        _record_startup_error(root/'startup-error.log', traceback.format_exc())
         sys.exit(1)

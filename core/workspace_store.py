@@ -25,7 +25,11 @@ def write(name,value):
         target=directory()/name
         temp=target.with_name(target.name+'.'+uuid.uuid4().hex+'.tmp')
         try:
-            temp.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
+            payload=json.dumps(value,ensure_ascii=False,indent=2)
+            with temp.open('w',encoding='utf-8') as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
             temp.replace(target)
         finally:
             if temp.exists():temp.unlink()

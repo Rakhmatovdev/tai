@@ -55,7 +55,7 @@ ACTIONS = (
     Entry('task-queue', 'AI vazifalar navbati', 'AI vazifalar navbati', 'action', 'sliders', 'queue tasks batch navbat очередь задачи'),
     Entry('custom-commands', 'Shaxsiy slash buyruqlar', 'Shaxsiy slash buyruqlar', 'action', 'spark', 'custom slash prompt buyruq команда шаблон'),
     Entry('slash-help', 'Slash buyruqlar', 'Barcha slash buyruqlar', 'action', 'spark', 'slash commands buyruqlar prompt snippets команды шаблоны'),
-    Entry('settings', 'Sozlamalar', 'Brave sozlamalarini oching.', 'action', 'settings', 'settings preferences nastroyka настройки'),
+    Entry('settings', 'Sozlamalar', 'Brave sozlamalarini oching.', 'action', 'settings', 'settings preferences nastroyka настройки', 'Ctrl+,'),
     Entry('focus-input', 'Xabar maydoniga o‘tish', 'Suhbatda yozishni davom ettiring.', 'action', 'chat', 'input composer yozish chat', 'Ctrl+L'),
     Entry('new-chat', 'Yangi suhbat', 'Yangi suhbat boshlang.', 'action', 'plus', 'new chat conversation yangi новый'),
     Entry('history', 'Suhbatlar tarixi', 'Saqlangan suhbatlarni ko‘ring.', 'action', 'memory', 'history chat suhbat tarix история'),

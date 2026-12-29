@@ -483,6 +483,7 @@ def build_features(win,layout):
     menu.aboutToShow.connect(lambda:[action.setText(t(title)) for action,(title,_) in zip(menu.actions(),entries)])
     menu.setStyleSheet(f'QMenu {{background:{c.PANEL};color:{c.TEXT};border:1px solid {c.BORDER};padding:5px;}} QMenu::item {{padding:9px 16px;}} QMenu::item:selected {{background:{c.PRI_GHO};color:{c.PRI};}}')
     for key,callback in [
+        ('Ctrl+,',lambda:__import__('brave_settings').open_settings(win)),
         ('Ctrl+F',lambda:__import__('brave_chat_search').open_search(win)),
         ('Ctrl+L',lambda:win._input.setFocus()),
         ('Ctrl+Shift+E',lambda:export_chat(win)),

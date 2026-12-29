@@ -74,7 +74,7 @@ def shortcut_help(win):
         ('Ctrl+K','Tezkor qidiruv'),('Ctrl+F','Suhbat ichida qidirish'),('Ctrl+Shift+F','Fokus rejimi'),
         ('Ctrl+= / - / 0','Matnni kattalashtirish / kichraytirish'),('Enter','Xabar yuborish'),
         ('Shift+Enter','Yangi qator'),('Esc','Javobni to‘xtatish'),('Ctrl+L','Xabar maydoniga o‘tish'),
-        ('Ctrl+Shift+E','Suhbatni eksport qilish'),('Ctrl+Alt+F8','Mini oyna'),
+        ('Ctrl+Shift+E','Suhbatni eksport qilish'),('Ctrl+Alt+F8','Mini oyna'),('Ctrl+,','Sozlamalar'),
         ('F4','Mikrofonni yoqish / o‘chirish'),('F11','To‘liq ekran'),('F1','Klaviatura yordami'),
     ]):
         grid.addWidget(QLabel(key),row,0);grid.addWidget(QLabel(t(action)),row,1)

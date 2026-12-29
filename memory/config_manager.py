@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import threading
 import uuid
@@ -40,7 +41,11 @@ def _update_config(mutator) -> dict:
         mutator(data)
         tmp = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.{uuid.uuid4().hex}.tmp")
         try:
-            tmp.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+            payload = json.dumps(data, indent=4, ensure_ascii=False)
+            with tmp.open("w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
             tmp.replace(CONFIG_FILE)
         finally:
             if tmp.exists():
